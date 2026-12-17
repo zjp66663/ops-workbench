@@ -14,7 +14,7 @@
 
 </div>
 
-![Ops Workbench 集群概览](assets/screenshots/overview.png)
+![Ops Workbench 集群概览](assets/screenshots/k8s-dashboard.png)
 
 ## 简介
 
@@ -85,7 +85,7 @@ OpsWorkbench-Setup-1.2.0.exe
 | **串口** | serialport 枚举串口，支持波特率、数据位、停止位、校验位，xterm 终端 |
 | **VNC** | noVNC 嵌入、WebSocket → VNC TCP 代理、缩放手势/画面、密码按需询问 |
 
-![新建连接菜单](assets/screenshots/connections.png)
+![新建连接菜单](assets/screenshots/new-connection-menu.png)
 
 ### 终端与运维体验
 
