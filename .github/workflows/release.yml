@@ -54,7 +54,7 @@ jobs:
           } else {
             "No build-installer.log was produced." | Set-Content diagnostics-build.log
           }
-          git add diagnostics-build.log
+          git add -f diagnostics-build.log
           git commit -m "ci: capture failed installer build log" --allow-empty
           git push --force origin ci-diagnostics
 
