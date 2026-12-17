@@ -1,5 +1,5 @@
 {
-  "name": "k8s-console",
+  "name": "ops-workbench",
   "version": "1.0.0",
   "private": true,
   "type": "module",

@@ -6,8 +6,8 @@
 
 在同一个原生桌面应用里完成 K8s 排障、SSH、SFTP、Telnet、串口、VNC 与端口转发。
 
-[![Release](https://img.shields.io/github/v/release/zjp66663/k8s-console?style=flat-square)](https://github.com/zjp66663/k8s-console/releases/latest)
-[![Release Workflow](https://github.com/zjp66663/k8s-console/actions/workflows/release.yml/badge.svg)](https://github.com/zjp66663/k8s-console/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/zjp66663/ops-workbench?style=flat-square)](https://github.com/zjp66663/ops-workbench/releases/latest)
+[![Release Workflow](https://github.com/zjp66663/ops-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/zjp66663/ops-workbench/actions/workflows/release.yml)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white&style=flat-square)](https://www.electronjs.org/)
 [![Node](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white&style=flat-square)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&logoColor=white&style=flat-square)](#下载安装)
@@ -36,7 +36,7 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 
 最新 Windows 安装包发布在 GitHub Releases：
 
-### [下载最新版本 →](https://github.com/zjp66663/k8s-console/releases/latest)
+### [下载最新版本 →](https://github.com/zjp66663/ops-workbench/releases/latest)
 
 安装包文件名：
 
@@ -356,7 +356,7 @@ pnpm web:build
 
 ## 反馈
 
-- Issue：<https://github.com/zjp66663/k8s-console/issues>
-- Releases：<https://github.com/zjp66663/k8s-console/releases>
+- Issue：<https://github.com/zjp66663/ops-workbench/issues>
+- Releases：<https://github.com/zjp66663/ops-workbench/releases>
 
 如果这个项目对你有帮助，欢迎提交 Issue 或直接改进代码。
