@@ -27,7 +27,10 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install Electron runtime
+        run: node node_modules/electron/install.js
 
       - name: Build Windows installer
         run: node scripts/build-installer.mjs
