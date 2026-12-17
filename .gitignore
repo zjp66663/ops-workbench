@@ -1,0 +1,11 @@
+node_modules/
+web/dist/
+build/
+dist-exe/
+dist-electron/
+dist-installer/
+*.blockmap
+*.log
+docs/
+*.log
+.DS_Store

@@ -1,0 +1,1001 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import { api, type SshHost } from './api';
+import { SftpPanel } from './features/sftp/SftpPanel';
+import { AiPanel } from './AiPanel';
+import { QuickCommands } from './QuickCommands';
+import { ServerDetailPanel, ServerSidePanel, useServerMetrics } from './ServerInfoPanel';
+import { copyText } from './clipboard';
+
+interface Props {
+  host: SshHost;
+  onClose: () => void;
+  fullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  visible?: boolean;
+  theme?: 'dark' | 'light';
+  fontSize?: number;
+  onOpenNewTab?: () => void;
+  syncInput?: boolean;
+  syncId?: string;
+  onSplit?: (direction: 'vertical' | 'horizontal') => void;
+  onUnsplit?: () => void;
+}
+
+type Phase = 'connecting' | 'auth' | 'connected' | 'closed' | 'error';
+
+interface TermMenuState {
+  x: number;
+  y: number;
+  selection: string;
+}
+
+async function writeClipboardText(text: string): Promise<boolean> {
+  const desktop = (window as any).desktop as { clipboardWrite?: (value: string) => Promise<void> } | undefined;
+  if (desktop?.clipboardWrite) {
+    try {
+      await desktop.clipboardWrite(text);
+      return true;
+    } catch {
+      /* fall through */
+    }
+  }
+  return copyText(text);
+}
+
+async function readClipboardText(): Promise<string> {
+  const desktop = (window as any).desktop as { clipboardRead?: () => Promise<string> } | undefined;
+  if (desktop?.clipboardRead) {
+    try {
+      return String((await desktop.clipboardRead()) ?? '');
+    } catch {
+      /* fall through */
+    }
+  }
+  try {
+    return await navigator.clipboard.readText();
+  } catch {
+    return '';
+  }
+}
+
+const TERM_THEME_DARK = {
+  background: '#0b0c0e',
+  foreground: '#eceae5',
+  cursor: '#d9b36c',
+  selectionBackground: 'rgba(217, 179, 108, 0.25)',
+};
+const TERM_THEME_LIGHT = {
+  background: '#f4f2ee',
+  foreground: '#1b1a18',
+  cursor: '#8c6a2e',
+  selectionBackground: 'rgba(140, 106, 46, 0.22)',
+  black: '#1b1a18',
+  red: '#a3463c',
+  green: '#3f7a52',
+  yellow: '#8f6d1e',
+  blue: '#4c5e86',
+  magenta: '#7a4a7a',
+  cyan: '#3a6b75',
+  white: '#77736b',
+  brightBlack: '#77736b',
+  brightRed: '#c05a4e',
+  brightGreen: '#4b9463',
+  brightYellow: '#a9842d',
+  brightBlue: '#5c73a3',
+  brightMagenta: '#925a92',
+  brightCyan: '#48848f',
+  brightWhite: '#a6a199',
+};
+
+export function SshTerminal({
+  host,
+  onClose,
+  fullscreen = false,
+  onToggleFullscreen,
+  visible = true,
+  theme = 'dark',
+  fontSize = 13,
+  onOpenNewTab,
+  syncInput = false,
+  syncId,
+  onSplit,
+  onUnsplit,
+}: Props) {
+  const [phase, setPhase] = useState<Phase>('connecting');
+  const [error, setError] = useState('');
+  const [password, setPassword] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [sftpReady, setSftpReady] = useState(false);
+  const [dockTab, setDockTab] = useState<'ai' | null>(null);
+  const [serverDetailOpen, setServerDetailOpen] = useState(false);
+  const [sftpOpen, setSftpOpen] = useState(false);
+  const [dockWidth, setDockWidth] = useState<number>(() => {
+    const raw = Number(localStorage.getItem('k8s-console-ssh-dock-width'));
+    return raw >= 260 && raw <= 560 ? raw : 330;
+  });
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [termMenu, setTermMenu] = useState<TermMenuState | null>(null);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdValue, setCmdValue] = useState('');
+  const syncInputRef = useRef(false);
+  syncInputRef.current = syncInput;
+  const cmdInputRef = useRef<HTMLInputElement>(null);
+  const cmdHistoryRef = useRef<string[]>([]);
+  const cmdHistoryIndexRef = useRef(-1);
+  const wsRef = useRef<WebSocket | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const hostElRef = useRef<HTMLDivElement>(null);
+  const pendingRef = useRef<string[]>([]);
+  const reqSeqRef = useRef(0);
+  const reqPendingRef = useRef(new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>());
+  const aiPendingRef = useRef(new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>());
+  const autoSavedTriedRef = useRef(false);
+  const transcriptRef = useRef('');
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+
+  // 建立 WebSocket；服务端发 ready 后等待前端发送凭据
+  useEffect(() => {
+    setPhase('connecting');
+    setError('');
+    setSftpReady(false);
+    transcriptRef.current = '';
+    pendingRef.current = [];
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}${api.sshWsUrl(host.id)}`);
+    wsRef.current = ws;
+    ws.onopen = () => {
+      /* 等待服务端 ready */
+    };
+    ws.onmessage = (event) => {
+      let message: any;
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (message.type === 'ready') {
+        if (message.hasSavedSecret && !autoSavedTriedRef.current) {
+          autoSavedTriedRef.current = true;
+          setPhase('connecting');
+          ws.send(JSON.stringify({ type: 'auth', useSaved: true }));
+        } else {
+          setPhase('auth');
+        }
+      } else if (message.type === 'connected') {
+        setPhase('connected');
+      } else if (message.type === 'data') {
+        const text = String(message.data ?? '');
+        transcriptRef.current = (transcriptRef.current + text).slice(-60000);
+        if (termRef.current) termRef.current.write(text);
+        else pendingRef.current.push(text);
+      } else if (message.type === 'exit') {
+        setPhase('closed');
+      } else if (message.type === 'error') {
+        setError(String(message.message ?? 'SSH 连接失败'));
+        setPhase('error');
+      } else if (message.type === 'sftp:ready') {
+        setSftpReady(true);
+      } else if (message.type === 'sftp:result') {
+        const pending = reqPendingRef.current.get(message.reqId);
+        if (pending) {
+          reqPendingRef.current.delete(message.reqId);
+          pending.resolve(message.data);
+        }
+      } else if (message.type === 'sftp:error') {
+        const pending = message.reqId != null ? reqPendingRef.current.get(message.reqId) : undefined;
+        if (pending) {
+          reqPendingRef.current.delete(message.reqId);
+          pending.reject(new Error(String(message.message ?? 'SFTP 操作失败')));
+          } else if (message.message) {
+            setError(String(message.message));
+          }
+        } else if (message.type === 'sftp:progress') {
+          window.dispatchEvent(new CustomEvent('k8s-sftp-progress', { detail: message }));
+        } else if (message.type === 'ai:exec:result') {
+        const pending = aiPendingRef.current.get(message.reqId);
+        if (pending) {
+          aiPendingRef.current.delete(message.reqId);
+          if (message.ok) {
+            pending.resolve({ output: String(message.output ?? ''), exitCode: message.exitCode ?? null, timedOut: Boolean(message.timedOut) });
+          } else {
+            pending.reject(new Error(String(message.error ?? '命令执行失败')));
+          }
+        }
+      }
+    };
+    ws.onerror = () => {
+      if (phaseRef.current !== 'closed' && phaseRef.current !== 'error') {
+        setError('WebSocket 连接失败');
+        setPhase('error');
+      }
+    };
+      ws.onclose = () => {
+        for (const pending of reqPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
+        reqPendingRef.current.clear();
+        for (const pending of aiPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
+        aiPendingRef.current.clear();
+        if (phaseRef.current !== 'error' && phaseRef.current !== 'closed') setPhase('closed');
+      };
+    return () => {
+      for (const pending of reqPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
+      reqPendingRef.current.clear();
+      for (const pending of aiPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
+      aiPendingRef.current.clear();
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [host.id, attempt]);
+
+  const sftpRequest = useCallback(
+    (type: string, payload: Record<string, any> = {}) =>
+      new Promise<any>((resolve, reject) => {
+        const ws = wsRef.current;
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          reject(new Error('SSH 连接未就绪'));
+          return;
+        }
+          const reqId = ++reqSeqRef.current;
+          reqPendingRef.current.set(reqId, { resolve, reject });
+          ws.send(JSON.stringify({ type, reqId, ...payload }));
+          // 流式大文件传输耗时不可控，不使用固定 30 秒超时；连接关闭时由 onclose 统一拒绝
+          if (type !== 'sftp:push' && type !== 'sftp:pull') {
+            window.setTimeout(() => {
+              const pending = reqPendingRef.current.get(reqId);
+              if (pending) {
+                reqPendingRef.current.delete(reqId);
+                pending.reject(new Error('SFTP 请求超时'));
+              }
+            }, 30_000);
+          }
+      }),
+    [],
+  );
+
+  // 当前会话可见时（多标签切换/显示 SFTP 面板）重新适配终端尺寸
+  useEffect(() => {
+    if (phase !== 'connected' || !visible) return;
+    const timer = window.setTimeout(() => {
+      try {
+        fitRef.current?.fit();
+        const term = termRef.current;
+        const ws = wsRef.current;
+        if (term && ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      } catch {
+        /* ignore */
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [phase, dockTab, dockWidth, visible, sftpOpen]);
+
+  const copySelection = async (explicit?: string) => {
+    const text = explicit ?? termRef.current?.getSelection() ?? '';
+    if (!text) return;
+    await writeClipboardText(text);
+    termRef.current?.focus();
+  };
+
+  const pasteTerminalText = (text: string) => {
+    if (!text || phaseRef.current !== 'connected') return;
+    termRef.current?.paste(text);
+    termRef.current?.focus();
+  };
+
+  const pasteFromClipboard = async () => {
+    if (phaseRef.current !== 'connected') return;
+    const text = await readClipboardText();
+    if (text) pasteTerminalText(text);
+  };
+
+  const clearTerminalScreen = () => {
+    const term = termRef.current;
+    const ws = wsRef.current;
+    if (term && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data: '\x0c' }));
+    else term?.clear();
+    term?.focus();
+  };
+
+  const doReconnect = () => {
+    setPassword('');
+    setPassphrase('');
+    setError('');
+    setAttempt((n) => n + 1);
+  };
+
+  useEffect(() => {
+    if (!termMenu) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('.term-context-menu')) return;
+      setTermMenu(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTermMenu(null);
+    };
+    const closeMenu = () => setTermMenu(null);
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('blur', closeMenu);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('blur', closeMenu);
+    };
+  }, [termMenu]);
+
+  // 连接建立后挂载终端
+  useEffect(() => {
+    if (phase !== 'connected') return;
+    const el = hostElRef.current;
+    if (!el) return;
+    const term = new Terminal({
+      fontSize,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      cursorBlink: true,
+      theme: theme === 'light' ? TERM_THEME_LIGHT : TERM_THEME_DARK,
+      scrollback: 5000,
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true;
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return true;
+      const key = event.key.toLowerCase();
+      if (key === 'c') {
+        event.preventDefault();
+        void copySelection();
+        return false;
+      }
+      if (key === 'v') {
+        event.preventDefault();
+        void pasteFromClipboard();
+        return false;
+      }
+      if (key === 'l') {
+        event.preventDefault();
+        clearTerminalScreen();
+        return false;
+      }
+      if (key === 'r') {
+        event.preventDefault();
+        doReconnect();
+        return false;
+      }
+      return true;
+    });
+    term.open(el);
+    fit.fit();
+    termRef.current = term;
+    fitRef.current = fit;
+    term.write(`\x1b[90m已连接到 ${host.username}@${host.host}:${host.port}\x1b[0m\r\n`);
+    for (const chunk of pendingRef.current) term.write(chunk);
+    pendingRef.current = [];
+    const sub = term.onData((data) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
+      if (syncInputRef.current && syncId) {
+        window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
+      }
+    });
+    const sendResize = () => {
+      try {
+        fit.fit();
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      } catch {
+        /* ignore */
+      }
+    };
+    sendResize();
+    window.addEventListener('resize', sendResize);
+    return () => {
+      window.removeEventListener('resize', sendResize);
+      sub.dispose();
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, [phase, host.username, host.host, host.port]);
+
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = theme === 'light' ? TERM_THEME_LIGHT : TERM_THEME_DARK;
+  }, [theme]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontSize = fontSize;
+    try {
+      fitRef.current?.fit();
+    } catch {
+      /* ignore */
+    }
+  }, [fontSize]);
+
+  useEffect(() => {
+    if (!syncInput || !syncId) return;
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ from: string; data: string }>).detail;
+      if (!detail || detail.from === syncId || typeof detail.data !== 'string') return;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data: detail.data }));
+    };
+    window.addEventListener('k8s-ssh-sync-input', handler);
+    return () => window.removeEventListener('k8s-ssh-sync-input', handler);
+  }, [syncInput, syncId]);
+
+  const submitAuth = () => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (host.auth === 'password' && !password) {
+      setError('请输入 SSH 密码');
+      return;
+    }
+    setError('');
+    setPhase('connecting');
+    ws.send(JSON.stringify(host.auth === 'key' ? { type: 'auth', passphrase } : { type: 'auth', password }));
+  };
+
+  const disconnect = () => {
+    const ws = wsRef.current;
+    try {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'disconnect' }));
+      ws?.close();
+    } catch {
+      /* ignore */
+    }
+    setPhase('closed');
+  };
+
+  const reconnect = () => {
+    setPassword('');
+    setPassphrase('');
+    setError('');
+    setAttempt((n) => n + 1);
+  };
+
+  const close = () => {
+    disconnect();
+    onClose();
+  };
+
+  const aiContext = () =>
+    transcriptRef.current
+      .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+      .replace(/\r/g, '')
+      .slice(-10000);
+
+  const execAiCommand = (
+    command: string,
+    timeoutMs = 60_000,
+  ): Promise<{ output: string; exitCode: number | null; timedOut: boolean }> =>
+    new Promise((resolve, reject) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error('SSH 连接未就绪'));
+        return;
+      }
+      const reqId = ++reqSeqRef.current;
+      aiPendingRef.current.set(reqId, { resolve, reject });
+      ws.send(JSON.stringify({ type: 'ai:exec', reqId, command, timeoutMs }));
+      window.setTimeout(() => {
+        const pending = aiPendingRef.current.get(reqId);
+        if (pending) {
+          aiPendingRef.current.delete(reqId);
+          pending.reject(new Error('命令执行超时'));
+        }
+      }, timeoutMs + 10_000);
+    });
+
+  const serverMetrics = useServerMetrics(execAiCommand, phase === 'connected' && visible);
+
+  const sendTerminalInput = (command: string) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', data: command.endsWith('\n') ? command : `${command}\n` }));
+    }
+  };
+
+  const sendCommandBar = () => {
+    const command = cmdValue.trim();
+    if (!command) return;
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const data = `${command}\n`;
+    ws.send(JSON.stringify({ type: 'input', data }));
+    if (syncInputRef.current && syncId) {
+      window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
+    }
+    cmdHistoryRef.current = [...cmdHistoryRef.current.slice(-99), command];
+    cmdHistoryIndexRef.current = -1;
+    setCmdValue('');
+    termRef.current?.focus();
+  };
+
+  const browseCommandHistory = (direction: -1 | 1) => {
+    const history = cmdHistoryRef.current;
+    if (!history.length) return;
+    let index = cmdHistoryIndexRef.current;
+    if (direction === -1) {
+      index = index < 0 ? history.length - 1 : Math.max(0, index - 1);
+    } else {
+      if (index < 0) return;
+      index = Math.min(history.length - 1, index + 1);
+    }
+    cmdHistoryIndexRef.current = index;
+    setCmdValue(history[index]);
+  };
+
+  const startDockResize = (e: { clientX: number; preventDefault: () => void }) => {
+    e.preventDefault();
+    let latest = dockWidth;
+    const onMove = (ev: MouseEvent) => {
+      latest = Math.max(260, Math.min(560, window.innerWidth - ev.clientX));
+      setDockWidth(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try {
+        localStorage.setItem('k8s-console-ssh-dock-width', String(latest));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <div
+      className="ssh-view"
+      onContextMenuCapture={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest?.('.ssh-dock, .ssh-head, .ssh-auth, .ssh-more-menu, .quick-menu, .term-context-menu, .sftp-workspace, .sftp-panel')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const term = termRef.current;
+        const selection = term?.getSelection() ?? '';
+        const menuWidth = 230;
+        const menuHeight = 430;
+        const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8));
+        const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8));
+        setTermMenu({ x, y, selection });
+      }}
+    >
+        <header className="ssh-head">
+          <div>
+            <div className="eyebrow">SSH 终端</div>
+            <h2>{host.name} <span className="muted mono-sm">{host.username}@{host.host}:{host.port}</span></h2>
+          </div>
+          <div className="ssh-head-actions">
+            <span className={`pill ${phase === 'connected' ? 'ok' : phase === 'error' ? 'bad' : 'muted'}`}>
+              {phase === 'connected' ? '已连接' : phase === 'error' ? '失败' : phase === 'closed' ? '已断开' : phase === 'auth' ? '等待认证' : '连接中'}
+            </span>
+            {phase === 'connected' && <button className="btn tiny" onClick={disconnect}>断开</button>}
+            {phase === 'connected' && (
+              <button
+                className={`btn tiny ${sftpOpen ? 'primary' : ''}`}
+                onClick={() => {
+                  const next = !sftpOpen;
+                  setSftpOpen(next);
+                  if (next) setDockTab(null);
+                }}
+                title="SFTP 文件管理"
+              >
+                SFTP
+              </button>
+            )}
+            {phase === 'connected' && (
+              <button
+                className={`btn tiny ${dockTab === 'ai' ? 'primary' : ''}`}
+                onClick={() => {
+                  setSftpOpen(false);
+                  setDockTab((tab) => (tab === 'ai' ? null : 'ai'));
+                }}
+                title="AI 助手"
+              >
+                AI
+              </button>
+            )}
+            <div className="ssh-more-wrap">
+              <button className={`btn tiny ${moreOpen ? 'primary' : ''}`} onClick={() => setMoreOpen((v) => !v)} title="更多操作" aria-label="更多操作">
+                ⋯
+              </button>
+              {moreOpen && (
+                <div className="ssh-more-menu" role="menu">
+                  {phase === 'connected' && (
+                    <button
+                      className="quick-item"
+                      onClick={() => {
+                        setSftpOpen(false);
+                        setServerDetailOpen(true);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      服务器信息
+                    </button>
+                  )}
+                  {phase === 'connected' && (
+                    <button
+                      className="quick-item"
+                      onClick={() => {
+                        setQuickOpen(true);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      快捷命令
+                    </button>
+                  )}
+                  {onToggleFullscreen && (
+                    <button
+                      className="quick-item"
+                      onClick={() => {
+                        onToggleFullscreen();
+                        setMoreOpen(false);
+                      }}
+                    >
+                      {fullscreen ? '退出全屏' : '全屏'}
+                    </button>
+                  )}
+                  <button
+                    className="quick-item danger-text"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      close();
+                    }}
+                  >
+                    关闭终端
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="ssh-head-pop">{quickOpen && <QuickCommands onRun={sendTerminalInput} onClose={() => setQuickOpen(false)} />}</div>
+          </div>
+        </header>
+
+        {phase === 'auth' && (
+          <div className="ssh-auth">
+            <div className="ssh-authTitle">{host.auth === 'key' ? '私钥认证' : `输入 ${host.username}@${host.host} 的密码`}</div>
+            {host.auth === 'key' ? (
+              <input
+                className="field"
+                type="password"
+                placeholder="私钥口令（私钥没有设置密码时留空）"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submitAuth()}
+                autoFocus
+              />
+            ) : (
+              <input
+                className="field"
+                type="password"
+                placeholder="SSH 密码（不会保存）"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submitAuth()}
+                autoFocus
+              />
+            )}
+            <button className="btn primary" onClick={submitAuth}>连接</button>
+            <span className="muted ssh-authHint">{host.auth === 'key' ? `使用私钥：${host.keyPath ?? '-'}` : '密码仅本次连接有效，不写入磁盘'}</span>
+          </div>
+        )}
+
+        {error && <div className="ssh-error error-text">{error}</div>}
+
+        {phase === 'closed' && (
+          <div className="ssh-closed">
+            <span className="muted">连接已断开</span>
+            <button className="btn tiny" onClick={reconnect}>重新连接</button>
+          </div>
+        )}
+
+        {phase === 'connected' ? (
+          <div className="ssh-body">
+            {!sftpOpen && (
+              <ServerSidePanel
+                metrics={serverMetrics.data}
+                error={serverMetrics.error}
+                loading={serverMetrics.loading}
+                onOpen={() => setServerDetailOpen(true)}
+              />
+            )}
+            <div className="ssh-term-host" ref={hostElRef} style={sftpOpen ? { display: 'none' } : undefined} />
+            {sftpOpen ? (
+              <div className="sftp-workspace">
+                <SftpPanel
+                  ready={sftpReady}
+                  request={sftpRequest}
+                  sessionName={host.name}
+                  sessionLabel={`${host.username}@${host.host}:${host.port}`}
+                />
+              </div>
+            ) : (
+              dockTab && (
+                <>
+                  <div
+                    className="ssh-dock-resizer"
+                    title="拖动调整面板宽度"
+                    onMouseDown={(e) => startDockResize(e)}
+                  />
+                  <div className="ssh-dock" style={{ width: dockWidth }}>
+                    {dockTab === 'ai' && (
+                      <AiPanel
+                        getContext={aiContext}
+                        execCommand={execAiCommand}
+                        hostName={host.name}
+                        username={host.username}
+                      />
+                    )}
+                  </div>
+                </>
+              )
+            )}
+          </div>
+        ) : phase !== 'auth' ? (
+          <div className="ssh-placeholder muted">
+            {phase === 'error' && <button className="btn" onClick={reconnect}>重试</button>}
+            {phase === 'connecting' && '正在连接…'}
+          </div>
+        ) : null}
+
+        {cmdOpen && (
+          <div className="ssh-cmd-bar">
+            <span className="ssh-cmd-prefix">$</span>
+            <input
+              ref={cmdInputRef}
+              className="ssh-cmd-input"
+              value={cmdValue}
+              onChange={(event) => {
+                setCmdValue(event.target.value);
+                cmdHistoryIndexRef.current = -1;
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  sendCommandBar();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setCmdOpen(false);
+                  termRef.current?.focus();
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  browseCommandHistory(-1);
+                } else if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  browseCommandHistory(1);
+                }
+              }}
+              placeholder={phase === 'connected' ? '输入命令并回车发送（↑↓ 历史）' : '连接后可输入命令'}
+              disabled={phase !== 'connected'}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button className="btn tiny primary" disabled={phase !== 'connected'} onClick={sendCommandBar}>
+              发送
+            </button>
+            <button
+              className="btn tiny ghost"
+              title="关闭命令输入"
+              onClick={() => {
+                setCmdOpen(false);
+                termRef.current?.focus();
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {termMenu && (
+          <div
+            className="term-context-menu"
+            style={{ left: termMenu.x, top: termMenu.y }}
+            role="menu"
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            <button
+              className="ctx-item"
+              role="menuitem"
+              disabled={!termMenu.selection}
+              onClick={() => {
+                const selection = termMenu.selection || termRef.current?.getSelection() || '';
+                void copySelection(selection);
+                setTermMenu(null);
+              }}
+            >
+              <span>复制</span><span className="ctx-shortcut">Ctrl+Shift+C</span>
+            </button>
+            <button
+              className="ctx-item"
+              role="menuitem"
+              disabled={phase !== 'connected'}
+              onClick={() => {
+                setTermMenu(null);
+                void pasteFromClipboard();
+              }}
+            >
+              <span>粘贴</span><span className="ctx-shortcut">Ctrl+Shift+V</span>
+            </button>
+            <button
+              className="ctx-item"
+              role="menuitem"
+              disabled={!termMenu.selection || phase !== 'connected'}
+              onClick={() => {
+                pasteTerminalText(termMenu.selection);
+                setTermMenu(null);
+              }}
+            >
+              <span>粘贴选中文本</span>
+            </button>
+            <div className="ctx-sep" />
+            <button
+              className="ctx-item"
+              role="menuitem"
+              disabled={phase !== 'connected'}
+              onClick={() => {
+                setTermMenu(null);
+                termRef.current?.selectAll();
+                termRef.current?.focus();
+              }}
+            >
+              <span>全选</span>
+            </button>
+            <button
+              className="ctx-item"
+              role="menuitem"
+              disabled={phase !== 'connected'}
+              onClick={() => {
+                setTermMenu(null);
+                clearTerminalScreen();
+              }}
+            >
+              <span>清屏</span><span className="ctx-shortcut">Ctrl+Shift+L</span>
+            </button>
+            <div className="ctx-sep" />
+            <button
+              className="ctx-item"
+              role="menuitem"
+              onClick={() => {
+                setTermMenu(null);
+                doReconnect();
+              }}
+            >
+              <span>重新连接</span><span className="ctx-shortcut">Ctrl+Shift+R</span>
+            </button>
+            <button
+              className="ctx-item danger"
+              role="menuitem"
+              disabled={phase !== 'connected'}
+              onClick={() => {
+                setTermMenu(null);
+                disconnect();
+              }}
+            >
+              <span>断开连接</span>
+            </button>
+            <div className="ctx-sep" />
+            {onOpenNewTab && (
+              <button
+                className="ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  setTermMenu(null);
+                  onOpenNewTab();
+                }}
+              >
+                <span>新建标签（同主机）</span>
+              </button>
+            )}
+            <button
+              className="ctx-item"
+              role="menuitem"
+              onClick={() => {
+                setTermMenu(null);
+                setQuickOpen(true);
+              }}
+            >
+              <span>快捷命令</span>
+            </button>
+            <button
+              className="ctx-item"
+              role="menuitem"
+              disabled={phase !== 'connected'}
+              onClick={() => {
+                setTermMenu(null);
+                setCmdOpen(true);
+                window.setTimeout(() => cmdInputRef.current?.focus(), 50);
+              }}
+            >
+              <span>命令输入</span>
+            </button>
+            {onSplit && (
+              <>
+                <button
+                  className="ctx-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setTermMenu(null);
+                    onSplit('vertical');
+                  }}
+                >
+                  <span>垂直分屏</span>
+                </button>
+                <button
+                  className="ctx-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setTermMenu(null);
+                    onSplit('horizontal');
+                  }}
+                >
+                  <span>水平分屏</span>
+                </button>
+              </>
+            )}
+            {onUnsplit && (
+              <button
+                className="ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  setTermMenu(null);
+                  onUnsplit();
+                }}
+              >
+                <span>关闭分屏</span>
+              </button>
+            )}
+            {onToggleFullscreen && (
+              <button
+                className="ctx-item"
+                role="menuitem"
+                onClick={() => {
+                  setTermMenu(null);
+                  onToggleFullscreen();
+                }}
+              >
+                <span>{fullscreen ? '退出全屏' : '全屏终端'}</span>
+              </button>
+            )}
+            <div className="ctx-sep" />
+            <button
+              className="ctx-item danger"
+              role="menuitem"
+              onClick={() => {
+                setTermMenu(null);
+                close();
+              }}
+            >
+              <span>关闭终端</span>
+            </button>
+          </div>
+        )}
+        {phase === 'connected' && (
+          <ServerDetailPanel
+            open={serverDetailOpen}
+            metrics={serverMetrics.data}
+            error={serverMetrics.error}
+            loading={serverMetrics.loading}
+            host={{ name: host.name, username: host.username, host: host.host, port: host.port }}
+            onClose={() => setServerDetailOpen(false)}
+            onRefresh={() => void serverMetrics.refresh()}
+          />
+        )}
+    </div>
+  );
+}

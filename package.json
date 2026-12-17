@@ -1,0 +1,53 @@
+{
+  "name": "k8s-console",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "description": "A self-hosted Kubernetes graphical console: browse workloads, stream logs, exec into pods, edit YAML and run cluster actions.",
+  "scripts": {
+    "start": "node server/src/index.ts",
+    "demo": "node server/src/index.ts --demo",
+    "web:build": "vite build --config web/vite.config.ts",
+    "web:dev": "vite --config web/vite.config.ts",
+    "build:exe": "node scripts/build-exe.mjs",
+    "build:desktop": "node scripts/build-electron.mjs",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p web/tsconfig.json --noEmit",
+    "test": "node --test \"tests/*.test.ts\"",
+    "ui:smoke": "node scripts/ui-smoke.mjs",
+    "check": "npm run typecheck && npm test && npm run web:build",
+    "build:installer": "node scripts/build-installer.mjs"
+  },
+  "dependencies": {
+    "@kubernetes/client-node": "^1.0.0",
+    "@novnc/novnc": "^1.7.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "node-pty": "^1.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "serialport": "^13.0.0",
+    "ssh2": "^1.17.0",
+    "ws": "^8.18.0",
+    "yaml": "^2.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ssh2": "^1.15.6",
+    "@types/ws": "^8.5.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "postject": "1.0.0-alpha.6",
+    "typescript": "^5.6.0",
+    "vite": "^7.0.0"
+  }
+}
