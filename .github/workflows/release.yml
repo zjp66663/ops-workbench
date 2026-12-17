@@ -40,5 +40,5 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: Ops Workbench ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           files: dist-installer/OpsWorkbench-Setup-1.2.0.exe
