@@ -33,7 +33,30 @@ jobs:
         run: node node_modules/electron/install.js
 
       - name: Build Windows installer
-        run: node scripts/build-installer.mjs
+        shell: pwsh
+        run: |
+          node scripts/build-installer.mjs *> build-installer.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content build-installer.log | Select-Object -Last 200
+            exit $code
+          }
+
+      - name: Publish build log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ci-diagnostics
+          if (Test-Path build-installer.log) {
+            Copy-Item build-installer.log diagnostics-build.log -Force
+          } else {
+            "No build-installer.log was produced." | Set-Content diagnostics-build.log
+          }
+          git add diagnostics-build.log
+          git commit -m "ci: capture failed installer build log" --allow-empty
+          git push --force origin ci-diagnostics
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
