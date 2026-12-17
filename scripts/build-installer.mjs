@@ -94,6 +94,16 @@ const configPath = join(root, 'build', 'installer-config.json');
 writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
 // 4) 调用 electron-builder CLI
-run([join(root, 'node_modules', 'electron-builder', 'cli.js'), '--win', 'nsis', '--x64', '--config', configPath]);
+// 不在 electron-builder 内隐式发布：GitHub Actions 由后续 Release 步骤统一上传产物
+run([
+  join(root, 'node_modules', 'electron-builder', 'cli.js'),
+  '--win',
+  'nsis',
+  '--x64',
+  '--config',
+  configPath,
+  '--publish',
+  'never',
+]);
 
 console.log(`\n安装包输出目录：${outDir}`);
