@@ -34,7 +34,7 @@ const packNodeModules = join(packApp, 'node_modules');
 if (existsSync(packNodeModules)) {
   cpSync(packNodeModules, join(appDir, 'node_modules'), { recursive: true, dereference: true });
 }
-const version = '1.2.1';
+const version = '1.2.2';
 writeFileSync(
   join(appDir, 'package.json'),
   JSON.stringify(

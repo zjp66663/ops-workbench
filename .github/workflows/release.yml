@@ -41,4 +41,4 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Ops Workbench ${{ github.ref_name }}
           body_path: RELEASE_NOTES.md
-          files: dist-installer/OpsWorkbench-Setup-1.2.1.exe
+          files: dist-installer/OpsWorkbench-Setup-1.2.2.exe

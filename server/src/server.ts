@@ -33,7 +33,16 @@ import { handleTelnetWebSocket } from './telnet.ts';
 import { handleSerialWebSocket, listSerialPorts } from './serial.ts';
 import { handleVncWebSocket } from './vnc.ts';
 import { handleSshTunnelWebSocket } from './sshtunnel.ts';
-import { getKvmVmDetail, listKvmVms, runKvmAction, setKvmAutostart, updateKvmConfig } from './kvm.ts';
+import {
+  cancelKvmConvertJob,
+  getKvmConvertJob,
+  getKvmVmDetail,
+  listKvmVms,
+  runKvmAction,
+  setKvmAutostart,
+  startKvmDiskConvert,
+  updateKvmConfig,
+} from './kvm.ts';
 import { handleKvmVncWebSocket } from './kvmvnc.ts';
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -553,6 +562,34 @@ async function handleApi(
     if (body?.vcpus !== undefined) update.vcpus = Number(body.vcpus);
     if (body?.memoryKb !== undefined) update.memoryKb = Number(body.memoryKb);
     return sendJson(res, 200, { message: await updateKvmConfig(hostId, name, update) });
+  }
+
+  if (method === 'POST' && path === '/api/kvm/disk-convert') {
+    writable();
+    const body = await readJson(req);
+    const hostId = String(body?.hostId ?? '');
+    const name = String(body?.name ?? '');
+    const disk = String(body?.disk ?? '');
+    const targetFormat = String(body?.targetFormat ?? '');
+    if (!hostId || !disk || !targetFormat) {
+      throw new HttpError(400, '缺少 hostId、磁盘路径或目标格式。');
+    }
+    const job = await startKvmDiskConvert(hostId, name || undefined, disk, targetFormat, String(body?.targetPath ?? ''));
+    return sendJson(res, 200, job);
+  }
+
+  if (method === 'GET' && path === '/api/kvm/disk-convert/job') {
+    const job = getKvmConvertJob(q.get('id') ?? '');
+    if (!job) throw new HttpError(404, '磁盘转换任务不存在。');
+    return sendJson(res, 200, job);
+  }
+
+  if (method === 'POST' && path === '/api/kvm/disk-convert/cancel') {
+    writable();
+    const body = await readJson(req);
+    const job = cancelKvmConvertJob(String(body?.id ?? ''));
+    if (!job) throw new HttpError(404, '磁盘转换任务不存在。');
+    return sendJson(res, 200, job);
   }
 
   if (method === 'GET' && path === '/api/security/scan') {

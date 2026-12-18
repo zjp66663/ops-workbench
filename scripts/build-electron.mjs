@@ -173,7 +173,7 @@ try {
   }
   writeFileSync(
     join(ourApp, 'package.json'),
-  JSON.stringify({ name: 'k8s-console', productName: 'K8s 控制台', version: '1.2.1', private: true, main: 'main.cjs' }, null, 2),
+  JSON.stringify({ name: 'k8s-console', productName: 'K8s 控制台', version: '1.2.2', private: true, main: 'main.cjs' }, null, 2),
     'utf8',
   );
   // 启动器：清掉可能存在的 ELECTRON_RUN_AS_NODE 环境变量后再启动窗口版

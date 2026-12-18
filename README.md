@@ -41,7 +41,7 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.1.exe
+OpsWorkbench-Setup-1.2.2.exe
 ```
 
 说明：
@@ -110,6 +110,7 @@ OpsWorkbench-Setup-1.2.1.exe
 - 查看虚拟机详情、快照列表和完整 Domain XML
 - 支持通过 SSH 转发的 VNC 控制台直接操作运行中的虚拟机
 - 支持修改虚拟机持久配置中的 vCPU 数量与内存大小
+- 顶部提供统一磁盘转换入口，支持关机虚拟机磁盘与 KVM 主机本地磁盘文件：qcow2、raw、vmdk、vdi、vhdx、vpc，输出到新文件
 - 复用「连接」模块已保存的 SSH 主机即可使用，支持密码保存和主机指纹校验
 - 只读模式会阻止 KVM 启停和修改操作
 
@@ -163,7 +164,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.1.exe
+dist-installer/OpsWorkbench-Setup-1.2.2.exe
 ```
 
 ---

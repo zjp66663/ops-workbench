@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, type KvmVm, type KvmVmDetail, type SshHost } from '../../api';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { api, type KvmConvertJob, type KvmVm, type KvmVmDetail, type SshHost } from '../../api';
 import { copyText } from '../../clipboard';
 import { Icon } from '../../icons';
-import { VncPanel } from '../terminal/VncPanel';
+
+const VncPanel = lazy(() => import('../terminal/VncPanel').then((module) => ({ default: module.VncPanel })));
 
 interface Props {
   hosts: SshHost[];
@@ -14,6 +15,8 @@ interface DomainDisk {
   target: string;
   source: string;
   device: string;
+  format: string;
+  readonly: boolean;
 }
 
 interface DomainNic {
@@ -59,6 +62,15 @@ function formatMemory(kb: number): string {
   return gb >= 1 ? `${gb.toFixed(gb % 1 === 0 ? 0 : 1)} GiB` : `${Math.round(kb / 1024)} MiB`;
 }
 
+function suggestedTargetPath(source: string, format: string): string {
+  const slash = source.lastIndexOf('/');
+  const dir = slash >= 0 ? source.slice(0, slash + 1) : '';
+  const base = source.slice(slash + 1);
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return `${dir}${stem}.converted.${format}`;
+}
+
 function stateLabel(state: string): string {
   const labels: Record<string, string> = {
     running: '运行中',
@@ -93,7 +105,13 @@ function parseDomainXml(xml: string): DomainInfo {
     for (const disk of Array.from(domain.querySelectorAll('disk'))) {
       const target = disk.querySelector('target')?.getAttribute('dev') ?? '';
       const source = disk.querySelector('source')?.getAttribute('file') ?? disk.querySelector('source')?.getAttribute('dev') ?? '';
-      disks.push({ target, source, device: disk.getAttribute('device') ?? 'disk' });
+      disks.push({
+        target,
+        source,
+        device: disk.getAttribute('device') ?? 'disk',
+        format: disk.querySelector('driver')?.getAttribute('type') ?? '',
+        readonly: Boolean(disk.querySelector('readonly')),
+      });
     }
     const nics: DomainNic[] = [];
     for (const nic of Array.from(domain.querySelectorAll('interface'))) {
@@ -157,6 +175,15 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
   const [editMemoryGib, setEditMemoryGib] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState('');
+  const [convertOpen, setConvertOpen] = useState(false);
+  const [convertSourceType, setConvertSourceType] = useState<'vm' | 'local'>('local');
+  const [convertVmDisk, setConvertVmDisk] = useState<DomainDisk | null>(null);
+  const [convertSourcePath, setConvertSourcePath] = useState('');
+  const [convertFormat, setConvertFormat] = useState('qcow2');
+  const [convertTarget, setConvertTarget] = useState('');
+  const [convertJob, setConvertJob] = useState<KvmConvertJob | null>(null);
+  const [convertBusy, setConvertBusy] = useState(false);
+  const [convertError, setConvertError] = useState('');
   const detailRequest = useRef(0);
 
   useEffect(() => {
@@ -252,6 +279,11 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
     setDetailTab('overview');
     setConsoleVm(null);
     setEditOpen(false);
+    setConvertOpen(false);
+    setConvertVmDisk(null);
+    setConvertSourcePath('');
+    setConvertJob(null);
+    setConvertError('');
     if (effectiveHostId && selectedName) void openDetail(selectedName, effectiveHostId);
     // openDetail 只在选择变化时触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -339,6 +371,120 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
     }
   };
 
+  useEffect(() => {
+    if (!convertJob || (convertJob.status !== 'queued' && convertJob.status !== 'running')) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const job = await api.kvmConvertJob(convertJob.id);
+        if (!active) return;
+        setConvertJob(job);
+        if (job.status === 'completed') onToast('ok', job.message || '磁盘格式转换完成');
+        if (job.status === 'failed') onToast('err', job.error || '磁盘格式转换失败');
+      } catch (err: any) {
+        if (active) setConvertError(err?.message ?? String(err));
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [convertJob?.id, convertJob?.status]);
+
+  const chooseConvertVmDisk = (disk: DomainDisk) => {
+    const nextFormat = disk.format === 'qcow2' ? 'raw' : 'qcow2';
+    setConvertVmDisk(disk);
+    setConvertSourcePath(disk.source);
+    setConvertFormat(nextFormat);
+    setConvertTarget(suggestedTargetPath(disk.source, nextFormat));
+  };
+
+  const selectConvertSourceType = (type: 'vm' | 'local') => {
+    if (type === 'vm') {
+      if (!selectedVm || selectedVm.state !== 'shut off') {
+        onToast('err', '请先关闭虚拟机，再转换虚拟机磁盘。');
+        return;
+      }
+      const disk = domainInfo.disks.find((item) => item.source && item.device !== 'cdrom' && !item.readonly);
+      if (!disk) {
+        onToast('err', '当前虚拟机没有可转换的磁盘。');
+        return;
+      }
+      setConvertSourceType('vm');
+      chooseConvertVmDisk(disk);
+      return;
+    }
+    setConvertSourceType('local');
+    setConvertVmDisk(null);
+    setConvertSourcePath('');
+    setConvertFormat('qcow2');
+    setConvertTarget('');
+  };
+
+  const openConvertDialog = () => {
+    const disk = selectedVm?.state === 'shut off'
+      ? domainInfo.disks.find((item) => item.source && item.device !== 'cdrom' && !item.readonly)
+      : undefined;
+    if (disk && selectedVm) {
+      setConvertSourceType('vm');
+      chooseConvertVmDisk(disk);
+    } else {
+      setConvertSourceType('local');
+      setConvertVmDisk(null);
+      setConvertSourcePath('');
+      setConvertFormat('qcow2');
+      setConvertTarget('');
+    }
+    setConvertJob(null);
+    setConvertError('');
+    setConvertOpen(true);
+  };
+
+  const startConvert = async () => {
+    const source = convertSourceType === 'vm' ? convertVmDisk?.source ?? '' : convertSourcePath.trim();
+    if (!source) {
+      setConvertError(convertSourceType === 'vm' ? '请选择虚拟机磁盘。' : '请输入 KVM 主机上的本地磁盘路径。');
+      return;
+    }
+    if (convertSourceType === 'vm' && !selectedVm) {
+      setConvertError('请选择虚拟机。');
+      return;
+    }
+    setConvertBusy(true);
+    setConvertError('');
+    try {
+      const job = await api.kvmConvertDisk({
+        hostId: effectiveHostId,
+        name: convertSourceType === 'vm' ? selectedVm?.name : undefined,
+        disk: source,
+        targetFormat: convertFormat,
+        targetPath: convertTarget.trim() || suggestedTargetPath(source, convertFormat),
+      });
+      setConvertJob(job);
+      onToast('ok', '已创建磁盘转换任务');
+    } catch (err: any) {
+      setConvertError(err?.message ?? String(err));
+    } finally {
+      setConvertBusy(false);
+    }
+  };
+
+  const cancelConvert = async () => {
+    if (!convertJob) return;
+    setConvertBusy(true);
+    setConvertError('');
+    try {
+      const job = await api.kvmCancelConvertJob(convertJob.id);
+      setConvertJob(job);
+      onToast('ok', '已取消磁盘格式转换');
+    } catch (err: any) {
+      setConvertError(err?.message ?? String(err));
+    } finally {
+      setConvertBusy(false);
+    }
+  };
+
   const renderActions = (vm: KvmVm) => {
     const isBusy = busyVm === vm.name;
     const isRunning = vm.state === 'running';
@@ -358,6 +504,7 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
 
   const hasHosts = hosts.length > 0;
   const selectedHost = hosts.find((host) => host.id === effectiveHostId);
+  const convertRunning = convertJob?.status === 'queued' || convertJob?.status === 'running';
 
   return (
     <div className="kvm-wrap">
@@ -384,6 +531,9 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
           </select>
           <button className="btn" onClick={() => void load()} disabled={!effectiveHostId || loading}>
             <Icon name="refresh" size={14} /> {loading ? '加载中…' : '刷新'}
+          </button>
+          <button className="btn" onClick={openConvertDialog} disabled={!effectiveHostId}>
+            <Icon name="backup" size={14} /> 磁盘转换
           </button>
           <button className="btn primary" onClick={onAddHost}>
             <Icon name="plus" size={14} /> 添加 SSH 主机
@@ -571,7 +721,8 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
                                 <div className="kvm-device-row" key={`${disk.target}-${index}`}>
                                   <span className="kvm-device-tag">{disk.device}</span>
                                   <b>{disk.target || 'disk'}</b>
-                                  <span className="mono-sm muted">{disk.source || '—'}</span>
+                                  <span className="kvm-device-path mono-sm muted">{disk.source || '—'}</span>
+                                  <span className="kvm-disk-format">{disk.format || '—'}</span>
                                 </div>
                               ))}
                             </div>
@@ -627,6 +778,154 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
             </section>
           </div>
         </>
+      )}
+      {convertOpen && (
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setConvertOpen(false)}>
+          <div className="modal kvm-convert-modal" role="dialog" aria-label="转换虚拟磁盘格式">
+            <header>
+              <div>
+                <div className="eyebrow">DISK CONVERSION</div>
+                <h2>
+                  转换虚拟磁盘格式
+                  {convertSourceType === 'vm' && selectedVm ? ` · ${selectedVm.displayName || selectedVm.name}` : ''}
+                </h2>
+              </div>
+              <button className="btn tiny" onClick={() => setConvertOpen(false)}>关闭</button>
+            </header>
+            {convertError && <div className="banner error-text">{convertError}</div>}
+            <div className="kvm-convert-tabs" role="tablist">
+              <button
+                className={convertSourceType === 'vm' ? 'active' : ''}
+                disabled={convertRunning || !selectedVm || selectedVm.state !== 'shut off'}
+                onClick={() => selectConvertSourceType('vm')}
+              >
+                虚拟机磁盘
+              </button>
+              <button
+                className={convertSourceType === 'local' ? 'active' : ''}
+                disabled={convertRunning}
+                onClick={() => selectConvertSourceType('local')}
+              >
+                KVM 主机本地文件
+              </button>
+            </div>
+            {convertSourceType === 'vm' ? (
+              <div className="kvm-convert-source">
+                <div>
+                  <span>源虚拟机</span>
+                  <b>{selectedVm?.displayName || selectedVm?.name || '未选择'}</b>
+                </div>
+                <div>
+                  <span>当前格式</span>
+                  <b>{convertVmDisk?.format || '未知'}</b>
+                </div>
+                <div className="kvm-convert-source-wide">
+                  <span>源磁盘</span>
+                  <select
+                    className="field"
+                    value={convertVmDisk?.source ?? ''}
+                    disabled={convertRunning}
+                    onChange={(event) => {
+                      const disk = domainInfo.disks.find((item) => item.source === event.target.value);
+                      if (disk) chooseConvertVmDisk(disk);
+                    }}
+                  >
+                    {domainInfo.disks.map((disk, index) => (
+                      <option
+                        key={`${disk.target}-${index}`}
+                        value={disk.source}
+                        disabled={!disk.source || disk.device === 'cdrom' || disk.readonly}
+                      >
+                        {disk.target || 'disk'} · {disk.device} · {disk.format || '?'}
+                      </option>
+                    ))}
+                  </select>
+                  {convertVmDisk?.source && (
+                    <div className="kvm-source-path mono-sm muted" title={convertVmDisk.source}>{convertVmDisk.source}</div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="kvm-convert-local">
+                <label className="field-group">
+                  <span>KVM 主机本地磁盘路径</span>
+                  <input
+                    className="field mono-sm"
+                    placeholder="/vms/storage/disk.qcow2"
+                    value={convertSourcePath}
+                    disabled={convertRunning}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setConvertSourcePath(value);
+                      setConvertTarget(value.trim() ? suggestedTargetPath(value.trim(), convertFormat) : '');
+                    }}
+                  />
+                </label>
+                <div className="muted kvm-local-hint">这里的“本地”指 KVM 主机本地磁盘文件；转换通过该主机的 qemu-img 执行，不读取当前 Windows 电脑上的文件。</div>
+              </div>
+            )}
+            <div className="form-grid">
+              <label className="field-group">
+                <span>目标格式</span>
+                <select
+                  className="field"
+                  value={convertFormat}
+                  disabled={convertRunning}
+                  onChange={(event) => {
+                    const format = event.target.value;
+                    setConvertFormat(format);
+                    const source = convertSourceType === 'vm' ? convertVmDisk?.source : convertSourcePath.trim();
+                    if (source) setConvertTarget(suggestedTargetPath(source, format));
+                  }}
+                >
+                  <option value="qcow2">qcow2</option>
+                  <option value="raw">raw</option>
+                  <option value="vmdk">vmdk</option>
+                  <option value="vdi">vdi</option>
+                  <option value="vhdx">vhdx</option>
+                  <option value="vpc">vpc</option>
+                </select>
+              </label>
+              <label className="field-group form-wide">
+                <span>目标文件路径</span>
+                <input
+                  className="field"
+                  value={convertTarget}
+                  disabled={convertRunning}
+                  onChange={(event) => setConvertTarget(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="muted kvm-edit-hint">
+              转换会通过 KVM 主机上的 qemu-img convert 生成一个全新的磁盘文件，不修改源磁盘，也不会自动替换虚拟机磁盘配置。
+              虚拟机磁盘仅支持已关机虚拟机；目标文件不能已存在。转换完成后请确认新文件，再手动更新虚拟机 XML 或存储配置。
+            </div>
+            {convertJob && (
+              <div className={`kvm-convert-status ${convertJob.status}`}>
+                {convertJob.status === 'queued' && '转换任务已排队…'}
+                {convertJob.status === 'running' && `正在转换磁盘，请保持 KVM 主机在线…${typeof convertJob.progress === 'number' ? ` ${Math.round(convertJob.progress)}%` : ''}`}
+                {convertJob.status === 'completed' && (convertJob.message || '转换完成')}
+                {convertJob.status === 'failed' && (convertJob.error || '转换失败')}
+                {convertJob.status === 'cancelled' && (convertJob.message || '转换已取消')}
+                {(convertJob.status === 'queued' || convertJob.status === 'running') && (
+                  <div className="kvm-convert-progress">
+                    <span style={{ width: `${Math.max(0, Math.min(100, convertJob.progress ?? 0))}%` }} />
+                  </div>
+                )}
+              </div>
+            )}
+            <footer>
+              <div className="spacer" />
+              <button className="btn" disabled={convertBusy || convertRunning} onClick={() => setConvertOpen(false)}>关闭</button>
+              {convertRunning && (
+                <button className="btn danger" disabled={convertBusy} onClick={() => void cancelConvert()}>取消转换</button>
+              )}
+              <button className="btn primary" disabled={convertBusy || convertRunning} onClick={() => void startConvert()}>
+                {convertBusy ? '提交中…' : convertRunning ? '转换中…' : convertJob?.status === 'failed' ? '重新转换' : '开始转换'}
+              </button>
+            </footer>
+          </div>
+        </div>
       )}
       {editOpen && selectedVm && (
         <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !editBusy && setEditOpen(false)}>
@@ -692,14 +991,16 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
           onMouseDown={(event) => event.target === event.currentTarget && setConsoleVm(null)}
         >
           <div className="modal kvm-console-modal" role="dialog" aria-label="KVM 控制台">
-            <VncPanel
-              host={selectedHost?.host ?? ''}
-              port={Number(domainInfo.vncPort) || 0}
-              wsUrl={api.kvmVncWsUrl(effectiveHostId, consoleVm.name)}
-              title={consoleVm.displayName || consoleVm.name}
-              subtitle="KVM VNC CONSOLE"
-              onClose={() => setConsoleVm(null)}
-            />
+            <Suspense fallback={<div className="kvm-loading">正在加载 VNC 控制台…</div>}>
+              <VncPanel
+                host={selectedHost?.host ?? ''}
+                port={Number(domainInfo.vncPort) || 0}
+                wsUrl={api.kvmVncWsUrl(effectiveHostId, consoleVm.name)}
+                title={consoleVm.displayName || consoleVm.name}
+                subtitle="KVM VNC CONSOLE"
+                onClose={() => setConsoleVm(null)}
+              />
+            </Suspense>
           </div>
         </div>
       )}

@@ -137,6 +137,22 @@ export interface KvmVmDetail {
   snapshots: string[];
 }
 
+export interface KvmConvertJob {
+  id: string;
+  hostId: string;
+  vmName?: string;
+  source: string;
+  sourceFormat: string;
+  target: string;
+  targetFormat: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progress?: number;
+  message?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface LocalRoot {
   name: string;
   path: string;
@@ -224,6 +240,21 @@ export const api = {
       request<{ message: string }>('/api/kvm/autostart', { method: 'POST', body: JSON.stringify(payload) }),
     kvmUpdateConfig: (payload: { hostId: string; name: string; vcpus?: number; memoryKb?: number }) =>
       request<{ message: string }>('/api/kvm/config', { method: 'POST', body: JSON.stringify(payload) }),
+    kvmConvertDisk: (payload: {
+      hostId: string;
+      name?: string;
+      disk: string;
+      targetFormat: string;
+      targetPath?: string;
+    }) =>
+      request<KvmConvertJob>('/api/kvm/disk-convert', { method: 'POST', body: JSON.stringify(payload) }),
+    kvmConvertJob: (id: string) =>
+      request<KvmConvertJob>(`/api/kvm/disk-convert/job?id=${encodeURIComponent(id)}`),
+    kvmCancelConvertJob: (id: string) =>
+      request<KvmConvertJob>('/api/kvm/disk-convert/cancel', {
+        method: 'POST',
+        body: JSON.stringify({ id }),
+      }),
   addPortForward: (payload: {
     namespace: string;
     pod?: string;

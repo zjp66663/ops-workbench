@@ -1,25 +1,17 @@
-import { isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { api, type ConnectResult, type Meta, type MetricsResult, type ResourceDef, type SshHost } from './api';
 import { columnsFor } from './columns';
-import { Detail } from './Detail';
 import { Dashboard } from './Dashboard';
 import { Icon, RESOURCE_ICONS } from './icons';
 import { SettingsDialog } from './SettingsDialog';
 import { CommandPalette } from './features/command-palette/CommandPalette';
-import { BackupDialog } from './BackupDialog';
-import { ClustersView } from './ClustersView';
 import { SshHosts } from './SshHosts';
 import { SshHostDialog } from './SshHostDialog';
-import { SshTerminal } from './SshTerminal';
-import { LocalTerminal } from './features/terminal/LocalTerminal';
-import { SocketTerminal } from './features/terminal/SocketTerminal';
-import { VncPanel } from './features/terminal/VncPanel';
 import { NewConnectionDialog } from './features/terminal/NewConnectionDialog';
 import { SshTunnelDialog } from './features/terminal/SshTunnelDialog';
 import { SshTunnelPanel } from './features/terminal/SshTunnelPanel';
 import { registerCommands, type AppCommand } from './core/commands';
-import { PortForwardManager } from './features/port-forward/PortForwardManager';
 import { workspaceTabsStore } from './features/k8s/workspaceTabs';
 import { listSearchPrefsStore } from './features/k8s/listPreferences';
 import { tableWidthsStore } from './features/k8s/tablePreferences';
@@ -34,13 +26,22 @@ import {
   type TerminalSessionRecord,
 } from './features/terminal/persistence';
 import { folderConnectionsStore, type FolderConnection } from './features/terminal/folderConnections';
-import { GlobalDock } from './features/dock/GlobalDock';
-import { HelmReleases } from './features/helm/HelmReleases';
-import { SecurityCenter } from './features/security/SecurityCenter';
-import { KvmManager } from './features/kvm/KvmManager';
 import { copyText, downloadText } from './clipboard';
 import { PromptHost, promptText } from './PromptDialog';
 import { applySettings, loadClusterState, loadSettings, resolvedTheme, saveClusterState, saveSettings, type Settings } from './settings';
+
+const VncPanel = lazy(() => import('./features/terminal/VncPanel').then((module) => ({ default: module.VncPanel })));
+const KvmManager = lazy(() => import('./features/kvm/KvmManager').then((module) => ({ default: module.KvmManager })));
+const SshTerminal = lazy(() => import('./SshTerminal').then((module) => ({ default: module.SshTerminal })));
+const LocalTerminal = lazy(() => import('./features/terminal/LocalTerminal').then((module) => ({ default: module.LocalTerminal })));
+const SocketTerminal = lazy(() => import('./features/terminal/SocketTerminal').then((module) => ({ default: module.SocketTerminal })));
+const GlobalDock = lazy(() => import('./features/dock/GlobalDock').then((module) => ({ default: module.GlobalDock })));
+const Detail = lazy(() => import('./Detail').then((module) => ({ default: module.Detail })));
+const BackupDialog = lazy(() => import('./BackupDialog').then((module) => ({ default: module.BackupDialog })));
+const ClustersView = lazy(() => import('./ClustersView').then((module) => ({ default: module.ClustersView })));
+const PortForwardManager = lazy(() => import('./features/port-forward/PortForwardManager').then((module) => ({ default: module.PortForwardManager })));
+const HelmReleases = lazy(() => import('./features/helm/HelmReleases').then((module) => ({ default: module.HelmReleases })));
+const SecurityCenter = lazy(() => import('./features/security/SecurityCenter').then((module) => ({ default: module.SecurityCenter })));
 
 const CATEGORY_LABEL: Record<string, string> = {
   workloads: '工作负载',
@@ -143,6 +144,49 @@ function ModeSwitch({ mode, onSwitch }: { mode: AppMode; onSwitch: (mode: AppMod
         </button>
       ))}
     </div>
+  );
+}
+
+function AppHeader({
+  mode,
+  onSwitch,
+  theme,
+  onToggleTheme,
+  onOpenPalette,
+  onOpenSettings,
+}: {
+  mode: AppMode;
+  onSwitch: (mode: AppMode) => void;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
+  onOpenPalette: () => void;
+  onOpenSettings: () => void;
+}) {
+  return (
+    <header className="app-header">
+      <div className="brand">
+        <span className="logo"><Icon name="cluster" size={15} /></span>
+        <span className="brand-text">运维<span className="brand-dim"> 工作台</span></span>
+      </div>
+      <ModeSwitch mode={mode} onSwitch={onSwitch} />
+      <div className="app-header-spacer" />
+      <div className="app-header-actions">
+        <button className="icon-btn" title="命令面板 (Ctrl+K)" aria-label="命令面板" onClick={onOpenPalette}>
+          <Icon name="search" size={14} />
+        </button>
+        <button
+          className="icon-btn"
+          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          aria-label="切换主题"
+          onClick={onToggleTheme}
+        >
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
+        </button>
+        <button className="icon-btn" title="设置" aria-label="设置" onClick={onOpenSettings}>
+          <Icon name="settings" size={14} />
+        </button>
+      </div>
+    </header>
   );
 }
 
@@ -1242,36 +1286,26 @@ export default function App() {
     },
   });
 
+  const appHeader = (
+    <AppHeader
+      mode={mode}
+      onSwitch={switchMode}
+      theme={resolvedTheme(settings.theme)}
+      onToggleTheme={() => setSettings({ ...settings, theme: resolvedTheme(settings.theme) === 'dark' ? 'light' : 'dark' })}
+      onOpenPalette={() => setPaletteOpen(true)}
+      onOpenSettings={() => setSettingsOpen(true)}
+    />
+  );
+
   if (mode === 'kvm') {
     return (
-      <div className="app kvm-mode">
-        <div className="kvm-shell">
-          <header className="kvm-appbar">
-            <div className="brand">
-              <span className="logo"><Icon name="cluster" size={15} /></span>
-              <span className="brand-text">运维<span className="brand-dim"> 工作台</span></span>
-            </div>
-            <ModeSwitch mode={mode} onSwitch={switchMode} />
-            <div className="kvm-appbar-spacer" />
-            <div className="kvm-appbar-actions">
-              <button className="icon-btn" title="命令面板 (Ctrl+K)" aria-label="命令面板" onClick={() => setPaletteOpen(true)}>
-                <Icon name="search" size={14} />
-              </button>
-              <button
-                className="icon-btn"
-                title={resolvedTheme(settings.theme) === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-                aria-label="切换主题"
-                onClick={() => setSettings({ ...settings, theme: resolvedTheme(settings.theme) === 'dark' ? 'light' : 'dark' })}
-              >
-                <Icon name={resolvedTheme(settings.theme) === 'dark' ? 'sun' : 'moon'} size={14} />
-              </button>
-              <button className="icon-btn" title="设置" aria-label="设置" onClick={() => setSettingsOpen(true)}>
-                <Icon name="settings" size={14} />
-              </button>
-            </div>
-          </header>
+      <div className="app-shell">
+        {appHeader}
+        <div className="app kvm-mode">
           <main className="main">
-            <KvmManager hosts={sshHosts} onAddHost={() => setSshDialog({})} onToast={toast} />
+            <Suspense fallback={<div className="kvm-loading">正在加载 KVM 模块…</div>}>
+              <KvmManager hosts={sshHosts} onAddHost={() => setSshDialog({})} onToast={toast} />
+            </Suspense>
           </main>
         </div>
         {sshDialog && (
@@ -1303,7 +1337,9 @@ export default function App() {
   }
 
   return (
-    <div className={`app ${isSshMode ? 'ssh-mode' : ''} ${sshSessions.length > 0 && sshMaximized && !sshPicker ? 'terminal-expanded' : ''}`}>
+    <div className="app-shell">
+      {appHeader}
+      <div className={`app ${isSshMode ? 'ssh-mode' : ''} ${sshSessions.length > 0 && sshMaximized && !sshPicker ? 'terminal-expanded' : ''}`}>
       <aside className="cluster-rail" aria-label={isSshMode ? '连接' : 'K8s 集群'}>
         {isSshMode ? (
           <>
@@ -1355,13 +1391,7 @@ export default function App() {
       </aside>
 
       <aside className="sidebar">
-        <div className="brand">
-          <span className="logo"><Icon name="cluster" size={15} /></span>
-          <span className="brand-text">运维<span className="brand-dim"> 工作台</span></span>
-        </div>
-        <ModeSwitch mode={mode} onSwitch={switchMode} />
-
-        {!isSshMode && connected && meta && meta.contexts.length > 1 && (
+          {!isSshMode && connected && meta && meta.contexts.length > 1 && (
           <div className="side-block">
             <div className="side-label">上下文</div>
             <select className="field" value={meta.currentContext} onChange={(e) => void switchContext(e.target.value)} title={meta.currentContext}>
@@ -1613,20 +1643,6 @@ export default function App() {
               <Icon name="services" size={14} />
             </button>
           )}
-          <button className="icon-btn" title="命令面板 (Ctrl+K)" aria-label="命令面板" onClick={() => setPaletteOpen(true)}>
-            <Icon name="search" size={14} />
-          </button>
-          <button
-            className="icon-btn"
-            title={resolvedTheme(settings.theme) === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-            aria-label="切换主题"
-            onClick={() => setSettings({ ...settings, theme: resolvedTheme(settings.theme) === 'dark' ? 'light' : 'dark' })}
-          >
-            <Icon name={resolvedTheme(settings.theme) === 'dark' ? 'sun' : 'moon'} size={14} />
-          </button>
-          <button className="icon-btn" title="设置" aria-label="设置" onClick={() => setSettingsOpen(true)}>
-            <Icon name="settings" size={14} />
-          </button>
           {!isSshMode && <span className={`live-dot ${liveState}`} title={liveState === 'live' ? '实时连接正常' : '实时连接断开'} />}
         </div>
       </aside>
@@ -1705,16 +1721,19 @@ export default function App() {
                     style={{ display: session.id === activeSshId ? 'flex' : 'none' }}
                   >
                     {session.kind === 'local' ? (
-                      <LocalTerminal
-                        visible={session.id === activeSshId && !sshPicker}
-                        fullscreen={sshMaximized}
-                        theme={resolvedTheme(settings.theme)}
-                        fontSize={settings.terminalFontSize}
-                        onToggleFullscreen={() => setSshMaximized((v) => !v)}
-                        onClose={() => closeSshSession(session.id)}
-                      />
+                      <Suspense fallback={<div className="kvm-loading">正在加载本地终端…</div>}>
+                        <LocalTerminal
+                          visible={session.id === activeSshId && !sshPicker}
+                          fullscreen={sshMaximized}
+                          theme={resolvedTheme(settings.theme)}
+                          fontSize={settings.terminalFontSize}
+                          onToggleFullscreen={() => setSshMaximized((v) => !v)}
+                          onClose={() => closeSshSession(session.id)}
+                        />
+                      </Suspense>
                     ) : session.kind === 'telnet' || session.kind === 'serial' ? (
-                      <SocketTerminal
+                      <Suspense fallback={<div className="kvm-loading">正在加载终端…</div>}>
+                        <SocketTerminal
                         url={
                           session.kind === 'telnet'
                             ? api.telnetWsUrl(
@@ -1738,16 +1757,19 @@ export default function App() {
                         visible={session.id === activeSshId && !sshPicker}
                         theme={resolvedTheme(settings.theme)}
                         fontSize={settings.terminalFontSize}
-                        onClose={() => closeSshSession(session.id)}
-                      />
+                          onClose={() => closeSshSession(session.id)}
+                        />
+                      </Suspense>
                     ) : session.kind === 'vnc' ? (
-                      <VncPanel
-                        host={session.options?.vnc?.host ?? session.host.host}
-                        port={session.options?.vnc?.port ?? session.host.port}
-                        password={session.options?.vnc?.password}
-                        visible={session.id === activeSshId && !sshPicker}
-                        onClose={() => closeSshSession(session.id)}
-                      />
+                      <Suspense fallback={<div className="kvm-loading">正在加载 VNC…</div>}>
+                        <VncPanel
+                          host={session.options?.vnc?.host ?? session.host.host}
+                          port={session.options?.vnc?.port ?? session.host.port}
+                          password={session.options?.vnc?.password}
+                          visible={session.id === activeSshId && !sshPicker}
+                          onClose={() => closeSshSession(session.id)}
+                        />
+                      </Suspense>
                     ) : session.kind === 'tunnel' && session.options?.tunnel ? (
                       <SshTunnelPanel
                         options={session.options.tunnel}
@@ -1755,7 +1777,8 @@ export default function App() {
                         onClose={() => closeSshSession(session.id)}
                       />
                     ) : (
-                      <SshTerminal
+                      <Suspense fallback={<div className="kvm-loading">正在加载 SSH 终端…</div>}>
+                        <SshTerminal
                         host={session.host}
                         visible={session.id === activeSshId && !sshPicker}
                         fullscreen={sshMaximized}
@@ -1780,21 +1803,23 @@ export default function App() {
                                 setSshSyncInput(false);
                               }
                         }
-                        onUnsplit={
+                          onUnsplit={
                           sshSplit
                             ? () => {
                                 setSshSplit(null);
                                 setSshSyncInput(false);
                               }
                             : undefined
-                        }
-                      />
+                          }
+                        />
+                      </Suspense>
                     )}
                   </div>
                 ))}
                 {sshSplit && (
                   <div className="ssh-pane ssh-split-pane">
-                    <SshTerminal
+                    <Suspense fallback={<div className="kvm-loading">正在加载 SSH 终端…</div>}>
+                      <SshTerminal
                       host={sshSplit.host}
                       visible={!sshPicker}
                       fullscreen={sshMaximized}
@@ -1810,8 +1835,9 @@ export default function App() {
                       onClose={() => {
                         setSshSplit(null);
                         setSshSyncInput(false);
-                      }}
-                    />
+                        }}
+                      />
+                    </Suspense>
                   </div>
                 )}
             </div>
@@ -1938,20 +1964,26 @@ export default function App() {
         ) : !connected && !isClustersView ? (
           <ConnectScreen onConnected={afterConnect} onError={(m) => toast('err', m)} />
         ) : isClustersView ? (
-          <ClustersView
-            meta={meta!}
-            onAdd={() => setConnectOpen(true)}
-            onActivate={(id) => void switchCluster(id)}
-            onRename={(id, current) => void renameCluster(id, current)}
-            onRemove={(id, name) => void removeCluster(id, name)}
-          />
+          <Suspense fallback={<div className="kvm-loading">正在加载集群视图…</div>}>
+            <ClustersView
+              meta={meta!}
+              onAdd={() => setConnectOpen(true)}
+              onActivate={(id) => void switchCluster(id)}
+              onRename={(id, current) => void renameCluster(id, current)}
+              onRemove={(id, name) => void removeCluster(id, name)}
+            />
+          </Suspense>
         ) : isHelmView ? (
           <div className="helm-wrap">
-            <HelmReleases />
+            <Suspense fallback={<div className="kvm-loading">正在加载 Helm 发布…</div>}>
+              <HelmReleases />
+            </Suspense>
           </div>
         ) : isSecurityView ? (
           <div className="security-wrap">
-            <SecurityCenter />
+            <Suspense fallback={<div className="kvm-loading">正在加载安全中心…</div>}>
+              <SecurityCenter />
+            </Suspense>
           </div>
         ) : isOverview ? (
           <div className="dash-wrap">
@@ -2056,29 +2088,33 @@ export default function App() {
         </footer>
           </>
         )}
-        <GlobalDock
-          theme={resolvedTheme(settings.theme)}
-          fontSize={settings.terminalFontSize}
-          defaultNamespace={primaryNamespace}
-          clusterId={activeClusterId}
-        />
+        <Suspense fallback={<div className="kvm-loading">正在加载底部 Dock…</div>}>
+          <GlobalDock
+            theme={resolvedTheme(settings.theme)}
+            fontSize={settings.terminalFontSize}
+            defaultNamespace={primaryNamespace}
+            clusterId={activeClusterId}
+          />
+        </Suspense>
       </main>
 
       {selected && (
-        <Detail
-          key={selected.object.metadata?.uid ?? selected.object.metadata?.name}
-          def={selected.def}
-          object={selected.object}
-              namespace={selected.object.metadata?.namespace ?? primaryNamespace}
-          readOnly={readOnly}
-          settings={settings}
-          onClose={() => setSelected(null)}
-          onChanged={(message) => {
-            toast('ok', message);
-            void loadList(view, ns);
-          }}
-          onError={(message) => toast('err', message)}
-        />
+        <Suspense fallback={<div className="kvm-loading">正在加载资源详情…</div>}>
+          <Detail
+            key={selected.object.metadata?.uid ?? selected.object.metadata?.name}
+            def={selected.def}
+            object={selected.object}
+                namespace={selected.object.metadata?.namespace ?? primaryNamespace}
+            readOnly={readOnly}
+            settings={settings}
+            onClose={() => setSelected(null)}
+            onChanged={(message) => {
+              toast('ok', message);
+              void loadList(view, ns);
+            }}
+            onError={(message) => toast('err', message)}
+          />
+        </Suspense>
       )}
 
       {createOpen && (
@@ -2292,26 +2328,30 @@ export default function App() {
       {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
 
       {portForwardOpen && (
-        <PortForwardManager
-          key={activeClusterId ?? 'none'}
-          clusterId={activeClusterId}
-          defaultNamespace={primaryNamespace}
-          onClose={() => setPortForwardOpen(false)}
-        />
+        <Suspense fallback={<div className="kvm-loading">正在加载端口转发…</div>}>
+          <PortForwardManager
+            key={activeClusterId ?? 'none'}
+            clusterId={activeClusterId}
+            defaultNamespace={primaryNamespace}
+            onClose={() => setPortForwardOpen(false)}
+          />
+        </Suspense>
       )}
 
       {backupOpen && (
-        <BackupDialog
-          namespaces={namespaces}
-          initialNs={ns === '*' || ns.includes(',') ? '*' : ns}
-          onClose={() => setBackupOpen(false)}
-          onDone={(message) => {
-            toast('ok', message);
-            setDashRefresh((k) => k + 1);
-            if (def) void loadList(view, ns);
-          }}
-          onError={(message) => toast('err', message)}
-        />
+        <Suspense fallback={<div className="kvm-loading">正在加载备份与还原…</div>}>
+          <BackupDialog
+            namespaces={namespaces}
+            initialNs={ns === '*' || ns.includes(',') ? '*' : ns}
+            onClose={() => setBackupOpen(false)}
+            onDone={(message) => {
+              toast('ok', message);
+              setDashRefresh((k) => k + 1);
+              if (def) void loadList(view, ns);
+            }}
+            onError={(message) => toast('err', message)}
+          />
+        </Suspense>
       )}
 
       {sshDialog && (
@@ -2345,6 +2385,7 @@ export default function App() {
           <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>
         ))}
       </div>
+    </div>
     </div>
   );
 }

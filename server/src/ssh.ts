@@ -267,6 +267,7 @@ export function upsertSshHost(input: any): SshHost {
     saveStore(hosts);
     if (identityChanged || savePassword === false) clearHostSecret(existing.id);
     if (savePassword && secretValue) setHostSecret(existing.id, auth === 'key' ? 'passphrase' : 'password', secretValue);
+    invalidateSshHostPool(existing.id);
     return withSavedSecret(existing);
   }
   const created: SshHost = {
@@ -293,6 +294,7 @@ export function removeSshHost(id: string): boolean {
   hosts.splice(index, 1);
   saveStore(hosts);
   clearHostSecret(id);
+  invalidateSshHostPool(id);
   return true;
 }
 
@@ -302,6 +304,7 @@ export function forgetSshFingerprint(id: string): boolean {
   if (!target) return false;
   target.fingerprint = undefined;
   saveStore(hosts);
+  invalidateSshHostPool(id);
   return true;
 }
 
@@ -878,102 +881,279 @@ export interface SshExecResult {
   code: number | null;
 }
 
-/**
- * 通过已保存的 SSH 主机配置执行一条非交互命令。
- * KVM 管理复用 SSH 主机和其已保存凭据，不需要在服务器端另存密码。
- */
-export function execSshHostCommand(hostId: string, command: string, timeoutMs = 30_000): Promise<SshExecResult> {
-  return new Promise((resolve, reject) => {
+type SharedSshClient = InstanceType<typeof SshClient>;
+
+interface SharedSshClientEntry {
+  client: SharedSshClient;
+  lastUsed: number;
+}
+
+const sharedSshClients = new Map<string, SharedSshClientEntry>();
+const pendingSshClients = new Map<string, Promise<SharedSshClient>>();
+
+function buildSharedSshConfig(host: SshHost): { config: any; mismatch: () => boolean } {
+  const config: any = {
+    host: host.host,
+    port: host.port,
+    username: host.username,
+    readyTimeout: 15_000,
+  };
+  if (host.auth === 'key') {
+    const file = expandHome(host.keyPath || '');
+    if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
+    config.privateKey = readFileSync(file);
+    const saved = getHostSecret(host.id, 'passphrase');
+    if (saved) config.passphrase = saved;
+  } else {
+    const saved = getHostSecret(host.id, 'password');
+    if (!saved) throw new Error('该 SSH 主机没有保存密码。请先在连接模块编辑主机并保存密码后再使用此功能。');
+    config.password = saved;
+  }
+  let mismatch = false;
+  config.hostVerifier = (key: Buffer) => {
+    const fp = fingerprintOf(Buffer.isBuffer(key) ? key : Buffer.from(String(key)));
+    if (host.fingerprint && host.fingerprint !== fp) {
+      mismatch = true;
+      return false;
+    }
+    return true;
+  };
+  return { config, mismatch: () => mismatch };
+}
+
+/** SSH 主机配置发生变化时，关闭并清除 KVM 共用的 SSH 连接。 */
+export function invalidateSshHostPool(hostId: string): void {
+  const entry = sharedSshClients.get(hostId);
+  if (entry) {
+    sharedSshClients.delete(hostId);
+    try {
+      entry.client.end();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function acquireSharedSshClient(hostId: string): Promise<SharedSshClient> {
+  const cached = sharedSshClients.get(hostId);
+  if (cached?.client) {
+    cached.lastUsed = Date.now();
+    return Promise.resolve(cached.client);
+  }
+  const pending = pendingSshClients.get(hostId);
+  if (pending) return pending;
+
+  let config: any;
+  let mismatch: () => boolean;
+  try {
     const host = getSshHost(hostId);
-    if (!host) {
-      reject(new Error(`SSH 主机不存在：${hostId}`));
-      return;
-    }
-    const config: any = {
-      host: host.host,
-      port: host.port,
-      username: host.username,
-      readyTimeout: 15_000,
-    };
-    if (host.auth === 'key') {
-      try {
-        const file = expandHome(host.keyPath || '');
-        if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
-        config.privateKey = readFileSync(file);
-        const saved = getHostSecret(host.id, 'passphrase');
-        if (saved) config.passphrase = saved;
-      } catch (err: any) {
-        reject(new Error(err?.message ?? String(err)));
-        return;
-      }
-    } else {
-      const saved = getHostSecret(host.id, 'password');
-      if (!saved) {
-        reject(new Error('该 SSH 主机没有保存密码。请先在连接模块编辑主机并保存密码，再使用 KVM 管理。'));
-        return;
-      }
-      config.password = saved;
-    }
+    if (!host) throw new Error(`SSH 主机不存在：${hostId}`);
+    const built = buildSharedSshConfig(host);
+    config = built.config;
+    mismatch = built.mismatch;
+  } catch (err: any) {
+    return Promise.reject(new Error(err?.message ?? String(err)));
+  }
 
-    let mismatch = false;
-    config.hostVerifier = (key: Buffer) => {
-      const fp = fingerprintOf(Buffer.isBuffer(key) ? key : Buffer.from(String(key)));
-      if (host.fingerprint && host.fingerprint !== fp) {
-        mismatch = true;
-        return false;
-      }
-      return true;
-    };
-
+  const promise = new Promise<SharedSshClient>((resolve, reject) => {
     const conn = new SshClient();
     let settled = false;
-    const finish = (fn: () => void) => {
+    const removeCurrent = () => {
+      const current = sharedSshClients.get(hostId);
+      if (current?.client === conn) sharedSshClients.delete(hostId);
+    };
+    const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      removeCurrent();
       try {
         conn.end();
       } catch {
         /* ignore */
       }
-      fn();
-    };
-    const timer = setTimeout(() => finish(() => reject(new Error('SSH 命令执行超时。'))), timeoutMs);
+      reject(new Error('SSH 连接超时。'));
+    }, 20_000);
+    conn.on('ready', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sharedSshClients.set(hostId, { client: conn, lastUsed: Date.now() });
+      resolve(conn);
+    });
     conn.on('error', (err: Error) => {
-      finish(() =>
+      removeCurrent();
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
         reject(
           new Error(
-            mismatch
+            mismatch()
               ? '主机密钥指纹与上次记录不一致，已拒绝连接。请在 SSH 主机设置里清除指纹后重连。'
               : err?.message ?? String(err),
           ),
-        ),
-      );
+        );
+      }
     });
-    conn.on('ready', () => {
-      conn.exec(command, (err, stream) => {
-        if (err) {
-          finish(() => reject(new Error(`执行 SSH 命令失败：${err.message}`)));
-          return;
-        }
-        let stdout = '';
-        let stderr = '';
-        stream.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString('utf8');
-        });
-        stream.stderr.on('data', (chunk: Buffer) => {
-          stderr += chunk.toString('utf8');
-        });
-        stream.on('error', (streamErr: Error) => {
-          finish(() => reject(new Error(streamErr.message)));
-        });
-        stream.on('close', (code: number | null) => {
-          finish(() => resolve({ stdout, stderr, code }));
-        });
-      });
+    conn.on('close', () => {
+      removeCurrent();
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('SSH 连接提前关闭。'));
+      }
     });
     conn.connect(config);
   });
+  pendingSshClients.set(hostId, promise);
+  const cleanup = () => {
+    if (pendingSshClients.get(hostId) === promise) pendingSshClients.delete(hostId);
+  };
+  void promise.then(cleanup, cleanup);
+  return promise;
+}
+
+/**
+ * 通过已保存的 SSH 主机配置执行一条非交互命令。
+ * 同一台主机复用一条 SSH 连接，KVM 管理不需要每次操作都重新认证。
+ */
+export function execSshHostCommand(hostId: string, command: string, timeoutMs = 30_000): Promise<SshExecResult> {
+  return new Promise((resolve, reject) => {
+    void (async () => {
+      let client: SharedSshClient;
+      try {
+        client = await acquireSharedSshClient(hostId);
+      } catch (err: any) {
+        reject(new Error(err?.message ?? String(err)));
+        return;
+      }
+      let stream: any = null;
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          stream?.close();
+        } catch {
+          /* ignore */
+        }
+        fn();
+      };
+      const timer = setTimeout(() => {
+        invalidateSshHostPool(hostId);
+        finish(() => reject(new Error('SSH 命令执行超时。')));
+      }, timeoutMs);
+      client.exec(command, (err, channel) => {
+        if (err) {
+          invalidateSshHostPool(hostId);
+          finish(() => reject(new Error(`执行 SSH 命令失败：${err.message}`)));
+          return;
+        }
+        stream = channel;
+        let stdout = '';
+        let stderr = '';
+        channel.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8');
+        });
+        channel.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8');
+        });
+        channel.on('error', (streamErr: Error) => {
+          finish(() => reject(new Error(streamErr.message)));
+        });
+        channel.on('close', (code: number | null) => {
+          const entry = sharedSshClients.get(hostId);
+          if (entry) entry.lastUsed = Date.now();
+          finish(() => resolve({ stdout, stderr, code }));
+        });
+      });
+    })().catch((err) => reject(new Error(err?.message ?? String(err))));
+  });
+}
+
+export interface SshCommandStreamHandle {
+  cancel: () => void;
+}
+
+/**
+ * 流式执行 SSH 命令，用于 qemu-img 转换进度等需要实时输出的场景。
+ * 连接仍复用同一主机的共享 SSH 连接。
+ */
+export function streamSshHostCommand(
+  hostId: string,
+  command: string,
+  handlers: {
+    onData?: (chunk: string) => void;
+    onClose?: (code: number | null, error?: Error) => void;
+  },
+  timeoutMs = 12 * 60 * 60 * 1000,
+): SshCommandStreamHandle {
+  let stream: any = null;
+  let cancelled = false;
+  let closed = false;
+  let timer: NodeJS.Timeout | undefined;
+  const finish = (code: number | null, error?: Error) => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearTimeout(timer);
+    handlers.onClose?.(code, error);
+  };
+  const handle: SshCommandStreamHandle = {
+    cancel: () => {
+      if (cancelled) return;
+      cancelled = true;
+      try {
+        stream?.signal?.('INT');
+      } catch {
+        /* ignore */
+      }
+      try {
+        stream?.close();
+      } catch {
+        /* ignore */
+      }
+      finish(null, new Error('cancelled'));
+    },
+  };
+  void (async () => {
+    let client: SharedSshClient;
+    try {
+      client = await acquireSharedSshClient(hostId);
+    } catch (err: any) {
+      finish(null, new Error(err?.message ?? String(err)));
+      return;
+    }
+    if (cancelled) {
+      finish(null, new Error('cancelled'));
+      return;
+    }
+    timer = setTimeout(() => {
+      invalidateSshHostPool(hostId);
+      finish(null, new Error('SSH 命令执行超时。'));
+    }, timeoutMs);
+    client.exec(command, (err, channel) => {
+      if (err) {
+        invalidateSshHostPool(hostId);
+        finish(null, new Error(`执行 SSH 命令失败：${err.message}`));
+        return;
+      }
+      if (cancelled) {
+        try {
+          channel.close();
+        } catch {
+          /* ignore */
+        }
+        finish(null, new Error('cancelled'));
+        return;
+      }
+      stream = channel;
+      channel.on('data', (chunk: Buffer) => handlers.onData?.(chunk.toString('utf8')));
+      channel.stderr.on('data', (chunk: Buffer) => handlers.onData?.(chunk.toString('utf8')));
+      channel.on('error', (streamErr: Error) => finish(null, new Error(streamErr.message)));
+      channel.on('close', (code: number | null) => finish(code));
+    });
+  })().catch((err) => finish(null, new Error(err?.message ?? String(err))));
+  return handle;
 }
 
 export interface SshForwardConnection {
@@ -983,7 +1163,7 @@ export interface SshForwardConnection {
 
 /**
  * 通过已保存的 SSH 主机打开一个到远端地址的 TCP 转发通道。
- * 用于访问只监听在 KVM 主机本机回环地址上的 VNC 端口。
+ * 复用同一主机的 SSH 长连接，供 KVM VNC 控制台使用。
  */
 export function openSshHostForward(
   hostId: string,
@@ -992,93 +1172,32 @@ export function openSshHostForward(
   timeoutMs = 20_000,
 ): Promise<SshForwardConnection> {
   return new Promise((resolve, reject) => {
-    const host = getSshHost(hostId);
-    if (!host) {
-      reject(new Error(`SSH 主机不存在：${hostId}`));
-      return;
-    }
-    const config: any = {
-      host: host.host,
-      port: host.port,
-      username: host.username,
-      readyTimeout: 15_000,
-    };
-    if (host.auth === 'key') {
+    void (async () => {
+      let client: SharedSshClient;
       try {
-        const file = expandHome(host.keyPath || '');
-        if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
-        config.privateKey = readFileSync(file);
-        const saved = getHostSecret(host.id, 'passphrase');
-        if (saved) config.passphrase = saved;
+        client = await acquireSharedSshClient(hostId);
       } catch (err: any) {
         reject(new Error(err?.message ?? String(err)));
         return;
       }
-    } else {
-      const saved = getHostSecret(host.id, 'password');
-      if (!saved) {
-        reject(new Error('该 SSH 主机没有保存密码。请先在连接模块编辑主机并保存密码，再打开 KVM 控制台。'));
-        return;
-      }
-      config.password = saved;
-    }
-
-    let mismatch = false;
-    config.hostVerifier = (key: Buffer) => {
-      const fp = fingerprintOf(Buffer.isBuffer(key) ? key : Buffer.from(String(key)));
-      if (host.fingerprint && host.fingerprint !== fp) {
-        mismatch = true;
-        return false;
-      }
-      return true;
-    };
-
-    const conn = new SshClient();
-    let settled = false;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn();
-    };
-    const timer = setTimeout(() => {
-      finish(() => {
-        try {
-          conn.end();
-        } catch {
-          /* ignore */
-        }
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
         reject(new Error('SSH 转发连接超时。'));
-      });
-    }, timeoutMs);
-    conn.on('error', (err: Error) => {
-      finish(() =>
-        reject(
-          new Error(
-            mismatch
-              ? '主机密钥指纹与上次记录不一致，已拒绝连接。请在 SSH 主机设置里清除指纹后重连。'
-              : err?.message ?? String(err),
-          ),
-        ),
-      );
-    });
-    conn.on('ready', () => {
-      conn.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, stream) => {
+      }, timeoutMs);
+      client.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, stream) => {
         if (err) {
-          finish(() => {
-            try {
-              conn.end();
-            } catch {
-              /* ignore */
-            }
-            reject(new Error(`打开 VNC 转发失败：${err.message}`));
-          });
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          invalidateSshHostPool(hostId);
+          reject(new Error(`打开转发失败：${err.message}`));
           return;
         }
         if (settled) {
           try {
             stream.close();
-            conn.end();
           } catch {
             /* ignore */
           }
@@ -1086,6 +1205,8 @@ export function openSshHostForward(
         }
         settled = true;
         clearTimeout(timer);
+        const entry = sharedSshClients.get(hostId);
+        if (entry) entry.lastUsed = Date.now();
         resolve({
           stream,
           close: () => {
@@ -1094,15 +1215,11 @@ export function openSshHostForward(
             } catch {
               /* ignore */
             }
-            try {
-              conn.end();
-            } catch {
-              /* ignore */
-            }
+            const current = sharedSshClients.get(hostId);
+            if (current) current.lastUsed = Date.now();
           },
         });
       });
-    });
-    conn.connect(config);
+    })().catch((err) => reject(new Error(err?.message ?? String(err))));
   });
 }

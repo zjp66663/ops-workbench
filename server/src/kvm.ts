@@ -1,5 +1,9 @@
 // KVM 管理：通过已保存的 SSH 主机执行 virsh，直接复用 SSH 主机凭据和指纹校验。
-import { execSshHostCommand } from './ssh.ts';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, posix } from 'node:path';
+import { execSshHostCommand, streamSshHostCommand, type SshCommandStreamHandle } from './ssh.ts';
 
 const VIRSH = 'virsh -c qemu:///system';
 
@@ -281,4 +285,266 @@ export async function updateKvmConfig(
   }
 
   return changes.length ? `已更新持久配置：${changes.join('，')}。下次启动生效。` : '配置没有变化。';
+}
+
+export interface KvmConvertJob {
+  id: string;
+  hostId: string;
+  vmName?: string;
+  source: string;
+  sourceFormat: string;
+  target: string;
+  targetFormat: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progress?: number;
+  message?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const convertJobs = new Map<string, KvmConvertJob>();
+const activeConvertControls = new Map<string, SshCommandStreamHandle>();
+let lastJobsPersist = 0;
+
+function kvmJobsFile(): string {
+  return process.env.K8S_CONSOLE_KVM_JOBS_FILE || join(homedir(), '.k8s-console', 'kvm-jobs.json');
+}
+
+function persistConvertJobs(force = false): void {
+  const now = Date.now();
+  if (!force && now - lastJobsPersist < 1000) return;
+  lastJobsPersist = now;
+  try {
+    const file = kvmJobsFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify([...convertJobs.values()], null, 2), 'utf8');
+  } catch {
+    /* 任务状态持久化失败不影响转换本身 */
+  }
+}
+
+function loadConvertJobs(): void {
+  try {
+    const raw = readFileSync(kvmJobsFile(), 'utf8');
+    const items = JSON.parse(raw);
+    if (!Array.isArray(items)) return;
+    let changed = false;
+    for (const item of items) {
+      if (!item || typeof item.id !== 'string' || typeof item.hostId !== 'string') continue;
+      const job = item as KvmConvertJob;
+      if (job.status === 'queued' || job.status === 'running') {
+        job.status = 'failed';
+        job.error = '服务重启，原转换任务状态已丢失。请检查目标文件并重新发起转换。';
+        changed = true;
+      }
+      convertJobs.set(job.id, job);
+    }
+    if (changed) persistConvertJobs(true);
+  } catch {
+    /* 文件不存在或损坏时从空任务列表开始 */
+  }
+}
+
+loadConvertJobs();
+
+function findKvmDisk(xml: string, source: string): { source: string; sourceFormat: string; device: string; readonly: boolean } | null {
+  for (const match of xml.matchAll(/<disk\b[\s\S]*?<\/disk>/g)) {
+    const block = match[0];
+    const sourceMatch = /<source\b[^>]*\bfile=['"]([^'"]+)['"]/.exec(block);
+    if (!sourceMatch || sourceMatch[1] !== source) continue;
+    const deviceMatch = /\bdevice=['"]([^'"]+)['"]/.exec(block);
+    const formatMatch = /<driver\b[^>]*\btype=['"]([^'"]+)['"]/.exec(block);
+    return {
+      source: sourceMatch[1],
+      sourceFormat: formatMatch?.[1] ?? '',
+      device: deviceMatch?.[1] ?? 'disk',
+      readonly: /<readonly\b/.test(block),
+    };
+  }
+  return null;
+}
+
+function suggestedTarget(source: string, format: string): string {
+  const dir = posix.dirname(source);
+  const base = posix.basename(source);
+  const stem = base.replace(/\.[^.]+$/, '');
+  return posix.join(dir, `${stem}.converted.${format}`);
+}
+
+export function getKvmConvertJob(id: string): KvmConvertJob | undefined {
+  return convertJobs.get(id);
+}
+
+export function cancelKvmConvertJob(id: string): KvmConvertJob | undefined {
+  const job = convertJobs.get(id);
+  if (!job) return undefined;
+  if (job.status !== 'queued' && job.status !== 'running') return job;
+  job.status = 'cancelled';
+  job.message = '磁盘格式转换已取消。';
+  job.error = undefined;
+  job.updatedAt = new Date().toISOString();
+  const control = activeConvertControls.get(id);
+  activeConvertControls.delete(id);
+  control?.cancel();
+  persistConvertJobs(true);
+  try {
+    void execSshHostCommand(job.hostId, `rm -f -- ${shellQuote(job.target)}`, 10_000).catch(() => {});
+  } catch {
+    /* ignore cleanup errors */
+  }
+  return job;
+}
+
+export async function startKvmDiskConvert(
+  hostId: string,
+  name: string | undefined,
+  source: string,
+  targetFormat: string,
+  targetPath = '',
+): Promise<KvmConvertJob> {
+  if (!source.trim()) throw new Error('磁盘路径不能为空。');
+  const formats = new Set(['raw', 'qcow2', 'vmdk', 'vdi', 'vhdx', 'vpc']);
+  if (!formats.has(targetFormat)) {
+    throw new Error(`不支持的磁盘格式：${targetFormat}。可选格式：raw、qcow2、vmdk、vdi、vhdx、vpc。`);
+  }
+  const vmName = name?.trim() || undefined;
+  let sourceFormat = '';
+  let sourcePath = source.trim();
+  if (vmName) {
+    const detail = await getKvmVmDetail(hostId, vmName);
+    const disk = findKvmDisk(detail.xml, sourcePath);
+    if (!disk) throw new Error('该磁盘路径不属于当前虚拟机。');
+    if (disk.device === 'cdrom' || disk.readonly) {
+      throw new Error('只读磁盘或光驱不支持格式转换。');
+    }
+    sourceFormat = disk.sourceFormat;
+    sourcePath = disk.source;
+    const stateResult = await execSshHostCommand(hostId, `${VIRSH} domstate ${shellQuote(vmName)} 2>&1`, 15_000);
+    const state = (stateResult.stdout || stateResult.stderr).trim();
+    if (state !== 'shut off') {
+      throw new Error(`虚拟机当前状态为「${state}」，请先关闭虚拟机后再转换磁盘格式。`);
+    }
+  }
+  if (!posix.isAbsolute(sourcePath)) throw new Error('源磁盘必须是 KVM 主机上的绝对路径。');
+
+  const target = targetPath.trim() ? posix.normalize(targetPath.trim()) : suggestedTarget(sourcePath, targetFormat);
+  if (!posix.isAbsolute(target)) throw new Error('目标路径必须是 KVM 主机上的绝对路径。');
+  if (target === sourcePath) throw new Error('目标路径不能和源磁盘相同。');
+
+  const checkScript = [
+    `test -f ${shellQuote(sourcePath)} || { echo 'SOURCE_MISSING'; exit 2; }`,
+    `if [ -e ${shellQuote(target)} ]; then echo 'TARGET_EXISTS'; exit 3; fi`,
+    `test -d ${shellQuote(posix.dirname(target))} || { echo 'TARGET_DIR_MISSING'; exit 4; }`,
+  ].join('\n');
+  const check = await execSshHostCommand(hostId, checkScript, 15_000);
+  if (check.code !== 0) {
+    const code = (check.stdout || check.stderr).trim();
+    const messages: Record<string, string> = {
+      SOURCE_MISSING: '源磁盘文件不存在。',
+      TARGET_EXISTS: '目标文件已经存在，为避免覆盖已拒绝。',
+      TARGET_DIR_MISSING: '目标目录不存在。',
+    };
+    throw new Error(messages[code] ?? `目标路径检查失败：${code || '未知错误'}`);
+  }
+  if (!sourceFormat) {
+    const info = await execSshHostCommand(hostId, `qemu-img info --output=json ${shellQuote(sourcePath)} 2>&1`, 20_000);
+    if (info.code !== 0) throw new Error(`无法读取磁盘格式：${commandError(info.stdout, info.stderr)}`);
+    try {
+      sourceFormat = String(JSON.parse(info.stdout)?.format ?? '');
+    } catch {
+      sourceFormat = '';
+    }
+  }
+
+  const now = new Date().toISOString();
+  const staleCutoff = Date.now() - 24 * 60 * 60 * 1000;
+  for (const [id, item] of convertJobs) {
+    if ((item.status === 'completed' || item.status === 'failed') && new Date(item.updatedAt).getTime() < staleCutoff) {
+      convertJobs.delete(id);
+    }
+  }
+  const job: KvmConvertJob = {
+    id: randomUUID(),
+    hostId,
+    vmName,
+    source: sourcePath,
+    sourceFormat,
+    target,
+    targetFormat,
+    status: 'queued',
+    createdAt: now,
+    updatedAt: now,
+  };
+  convertJobs.set(job.id, job);
+  persistConvertJobs(true);
+
+  // qemu-img convert 可以持续很久，后台执行；前端通过 job id 轮询状态。
+  void (async () => {
+    job.status = 'running';
+    job.progress = 0;
+    job.updatedAt = new Date().toISOString();
+    persistConvertJobs(true);
+    let outputTail = '';
+    const isCancelled = () => convertJobs.get(job.id)?.status === 'cancelled';
+    try {
+      const outcome = await new Promise<{ code: number | null; error?: Error }>((resolve) => {
+        const handle = streamSshHostCommand(
+          hostId,
+          `qemu-img convert -p -O ${shellQuote(targetFormat)} ${shellQuote(sourcePath)} ${shellQuote(target)} 2>&1`,
+          {
+            onData: (chunk) => {
+              outputTail += chunk;
+              if (outputTail.length > 8192) outputTail = outputTail.slice(-2048);
+              const matches = [...outputTail.matchAll(/(\d+(?:\.\d+)?)\s*%/g)];
+              if (matches.length) {
+                const progress = Math.min(100, Math.max(0, Number(matches[matches.length - 1][1])));
+                if (Number.isFinite(progress) && progress !== job.progress) {
+                  job.progress = progress;
+                  job.updatedAt = new Date().toISOString();
+                  persistConvertJobs();
+                }
+              }
+            },
+            onClose: (code, error) => {
+              activeConvertControls.delete(job.id);
+              resolve({ code, error });
+            },
+          },
+          12 * 60 * 60 * 1000,
+        );
+        activeConvertControls.set(job.id, handle);
+      });
+      if (isCancelled()) return;
+      if (outcome.error || outcome.code !== 0) {
+        throw outcome.error ?? new Error(outputTail.trim() || 'qemu-img convert 失败');
+      }
+      job.status = 'completed';
+      job.progress = 100;
+      job.message = `转换完成：${sourcePath} → ${target}（${targetFormat}）。源磁盘保持不变，请自行确认是否替换虚拟机磁盘配置。`;
+    } catch (err: any) {
+      if (isCancelled()) return;
+      job.status = 'failed';
+      job.error = err?.message ?? String(err);
+      // 失败时清理本次生成的半成品文件；目标路径已在启动前验证为不存在且不等于源磁盘。
+      try {
+        await execSshHostCommand(hostId, `rm -f -- ${shellQuote(target)}`, 10_000);
+      } catch {
+        /* ignore cleanup errors */
+      }
+    } finally {
+      activeConvertControls.delete(job.id);
+      if (isCancelled()) {
+        try {
+          await execSshHostCommand(hostId, `rm -f -- ${shellQuote(target)}`, 10_000);
+        } catch {
+          /* ignore cleanup errors */
+        }
+      }
+      job.updatedAt = new Date().toISOString();
+      persistConvertJobs(true);
+    }
+  })();
+
+  return job;
 }
