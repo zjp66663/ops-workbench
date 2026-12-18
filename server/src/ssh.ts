@@ -871,3 +871,238 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
     }
   });
 }
+
+export interface SshExecResult {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+}
+
+/**
+ * 通过已保存的 SSH 主机配置执行一条非交互命令。
+ * KVM 管理复用 SSH 主机和其已保存凭据，不需要在服务器端另存密码。
+ */
+export function execSshHostCommand(hostId: string, command: string, timeoutMs = 30_000): Promise<SshExecResult> {
+  return new Promise((resolve, reject) => {
+    const host = getSshHost(hostId);
+    if (!host) {
+      reject(new Error(`SSH 主机不存在：${hostId}`));
+      return;
+    }
+    const config: any = {
+      host: host.host,
+      port: host.port,
+      username: host.username,
+      readyTimeout: 15_000,
+    };
+    if (host.auth === 'key') {
+      try {
+        const file = expandHome(host.keyPath || '');
+        if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
+        config.privateKey = readFileSync(file);
+        const saved = getHostSecret(host.id, 'passphrase');
+        if (saved) config.passphrase = saved;
+      } catch (err: any) {
+        reject(new Error(err?.message ?? String(err)));
+        return;
+      }
+    } else {
+      const saved = getHostSecret(host.id, 'password');
+      if (!saved) {
+        reject(new Error('该 SSH 主机没有保存密码。请先在连接模块编辑主机并保存密码，再使用 KVM 管理。'));
+        return;
+      }
+      config.password = saved;
+    }
+
+    let mismatch = false;
+    config.hostVerifier = (key: Buffer) => {
+      const fp = fingerprintOf(Buffer.isBuffer(key) ? key : Buffer.from(String(key)));
+      if (host.fingerprint && host.fingerprint !== fp) {
+        mismatch = true;
+        return false;
+      }
+      return true;
+    };
+
+    const conn = new SshClient();
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        conn.end();
+      } catch {
+        /* ignore */
+      }
+      fn();
+    };
+    const timer = setTimeout(() => finish(() => reject(new Error('SSH 命令执行超时。'))), timeoutMs);
+    conn.on('error', (err: Error) => {
+      finish(() =>
+        reject(
+          new Error(
+            mismatch
+              ? '主机密钥指纹与上次记录不一致，已拒绝连接。请在 SSH 主机设置里清除指纹后重连。'
+              : err?.message ?? String(err),
+          ),
+        ),
+      );
+    });
+    conn.on('ready', () => {
+      conn.exec(command, (err, stream) => {
+        if (err) {
+          finish(() => reject(new Error(`执行 SSH 命令失败：${err.message}`)));
+          return;
+        }
+        let stdout = '';
+        let stderr = '';
+        stream.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8');
+        });
+        stream.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8');
+        });
+        stream.on('error', (streamErr: Error) => {
+          finish(() => reject(new Error(streamErr.message)));
+        });
+        stream.on('close', (code: number | null) => {
+          finish(() => resolve({ stdout, stderr, code }));
+        });
+      });
+    });
+    conn.connect(config);
+  });
+}
+
+export interface SshForwardConnection {
+  stream: any;
+  close: () => void;
+}
+
+/**
+ * 通过已保存的 SSH 主机打开一个到远端地址的 TCP 转发通道。
+ * 用于访问只监听在 KVM 主机本机回环地址上的 VNC 端口。
+ */
+export function openSshHostForward(
+  hostId: string,
+  remoteHost: string,
+  remotePort: number,
+  timeoutMs = 20_000,
+): Promise<SshForwardConnection> {
+  return new Promise((resolve, reject) => {
+    const host = getSshHost(hostId);
+    if (!host) {
+      reject(new Error(`SSH 主机不存在：${hostId}`));
+      return;
+    }
+    const config: any = {
+      host: host.host,
+      port: host.port,
+      username: host.username,
+      readyTimeout: 15_000,
+    };
+    if (host.auth === 'key') {
+      try {
+        const file = expandHome(host.keyPath || '');
+        if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
+        config.privateKey = readFileSync(file);
+        const saved = getHostSecret(host.id, 'passphrase');
+        if (saved) config.passphrase = saved;
+      } catch (err: any) {
+        reject(new Error(err?.message ?? String(err)));
+        return;
+      }
+    } else {
+      const saved = getHostSecret(host.id, 'password');
+      if (!saved) {
+        reject(new Error('该 SSH 主机没有保存密码。请先在连接模块编辑主机并保存密码，再打开 KVM 控制台。'));
+        return;
+      }
+      config.password = saved;
+    }
+
+    let mismatch = false;
+    config.hostVerifier = (key: Buffer) => {
+      const fp = fingerprintOf(Buffer.isBuffer(key) ? key : Buffer.from(String(key)));
+      if (host.fingerprint && host.fingerprint !== fp) {
+        mismatch = true;
+        return false;
+      }
+      return true;
+    };
+
+    const conn = new SshClient();
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      finish(() => {
+        try {
+          conn.end();
+        } catch {
+          /* ignore */
+        }
+        reject(new Error('SSH 转发连接超时。'));
+      });
+    }, timeoutMs);
+    conn.on('error', (err: Error) => {
+      finish(() =>
+        reject(
+          new Error(
+            mismatch
+              ? '主机密钥指纹与上次记录不一致，已拒绝连接。请在 SSH 主机设置里清除指纹后重连。'
+              : err?.message ?? String(err),
+          ),
+        ),
+      );
+    });
+    conn.on('ready', () => {
+      conn.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, stream) => {
+        if (err) {
+          finish(() => {
+            try {
+              conn.end();
+            } catch {
+              /* ignore */
+            }
+            reject(new Error(`打开 VNC 转发失败：${err.message}`));
+          });
+          return;
+        }
+        if (settled) {
+          try {
+            stream.close();
+            conn.end();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          stream,
+          close: () => {
+            try {
+              stream.close();
+            } catch {
+              /* ignore */
+            }
+            try {
+              conn.end();
+            } catch {
+              /* ignore */
+            }
+          },
+        });
+      });
+    });
+    conn.connect(config);
+  });
+}

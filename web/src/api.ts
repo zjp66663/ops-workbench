@@ -116,6 +116,27 @@ export interface SshHost {
   updatedAt?: string;
 }
 
+export interface KvmVm {
+  name: string;
+  displayName: string;
+  osDescription: string;
+  uuid: string;
+  osType: string;
+  state: string;
+  vcpus: number;
+  maxMemoryKb: number;
+  usedMemoryKb: number;
+  persistent: boolean;
+  autostart: boolean;
+  managedSave: string;
+}
+
+export interface KvmVmDetail {
+  name: string;
+  xml: string;
+  snapshots: string[];
+}
+
 export interface LocalRoot {
   name: string;
   path: string;
@@ -192,7 +213,17 @@ export const api = {
   metrics: () => request<MetricsResult>('/api/metrics'),
   portForwards: () => request<{ items: PortForwardInfo[] }>('/api/portforward'),
   helmReleases: () => request<{ items: HelmRelease[]; error?: string }>('/api/helm/releases'),
-  securityScan: () => request<{ findings: SecurityFinding[] }>('/api/security/scan'),
+    securityScan: () => request<{ findings: SecurityFinding[] }>('/api/security/scan'),
+    kvmVms: (hostId: string) =>
+      request<{ vms: KvmVm[] }>(`/api/kvm/vms?hostId=${encodeURIComponent(hostId)}`),
+    kvmVm: (hostId: string, name: string) =>
+      request<KvmVmDetail>(`/api/kvm/vm?hostId=${encodeURIComponent(hostId)}&name=${encodeURIComponent(name)}`),
+    kvmAction: (payload: { hostId: string; name: string; action: string }) =>
+      request<{ message: string }>('/api/kvm/action', { method: 'POST', body: JSON.stringify(payload) }),
+    kvmAutostart: (payload: { hostId: string; name: string; autostart: boolean }) =>
+      request<{ message: string }>('/api/kvm/autostart', { method: 'POST', body: JSON.stringify(payload) }),
+    kvmUpdateConfig: (payload: { hostId: string; name: string; vcpus?: number; memoryKb?: number }) =>
+      request<{ message: string }>('/api/kvm/config', { method: 'POST', body: JSON.stringify(payload) }),
   addPortForward: (payload: {
     namespace: string;
     pod?: string;
@@ -336,8 +367,10 @@ export const api = {
       withToken(
         `/api/serial/ws?path=${encodeURIComponent(path)}&baudRate=${encodeURIComponent(String(baudRate))}&dataBits=${dataBits}&stopBits=${stopBits}&parity=${encodeURIComponent(parity)}`,
       ),
-    vncWsUrl: (host: string, port: number) =>
-      withToken(`/api/vnc/ws?host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}`),
+      vncWsUrl: (host: string, port: number) =>
+        withToken(`/api/vnc/ws?host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}`),
+      kvmVncWsUrl: (hostId: string, name: string) =>
+        withToken(`/api/kvm/vnc/ws?hostId=${encodeURIComponent(hostId)}&name=${encodeURIComponent(name)}`),
     sshTunnelWsUrl: () => withToken('/api/ssh-tunnel/ws'),
     serialPorts: () => request<{ ports: SerialPortInfo[] }>('/api/serial/ports'),
   namespaces: () => request<{ namespaces: string[]; default: string }>('/api/namespaces'),

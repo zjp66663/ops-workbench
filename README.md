@@ -41,7 +41,7 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.0.exe
+OpsWorkbench-Setup-1.2.1.exe
 ```
 
 说明：
@@ -99,6 +99,22 @@ OpsWorkbench-Setup-1.2.0.exe
 
 > **提示**：AI 排障助手默认具有较高命令执行权限，请只在可信环境使用，并自行控制是否开启自动执行。
 
+### KVM 虚拟机管理
+
+新增独立的 **KVM** 工作区，通过已保存的 SSH 主机连接远端 `qemu:///system`，直接调用 libvirt / virsh，不需要在目标机器安装额外 Agent。
+
+- 自动发现 KVM 主机上的全部虚拟机
+- 展示运行状态、vCPU、内存、UUID、开机自启等属性
+- 支持启动、关机、重启、暂停、恢复和强制关机
+- 支持开启/关闭开机自启
+- 查看虚拟机详情、快照列表和完整 Domain XML
+- 支持通过 SSH 转发的 VNC 控制台直接操作运行中的虚拟机
+- 支持修改虚拟机持久配置中的 vCPU 数量与内存大小
+- 复用「连接」模块已保存的 SSH 主机即可使用，支持密码保存和主机指纹校验
+- 只读模式会阻止 KVM 启停和修改操作
+
+使用前请在「连接」模块添加一台可通过 SSH 登录并安装 libvirt 的 Linux 主机，保存登录凭据后回到 KVM 工作区选择该主机。
+
 ---
 
 ## 快速开始
@@ -147,7 +163,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.0.exe
+dist-installer/OpsWorkbench-Setup-1.2.1.exe
 ```
 
 ---
@@ -156,10 +172,11 @@ dist-installer/OpsWorkbench-Setup-1.2.0.exe
 
 ### 模式切换
 
-左侧顶部的模式开关用于切换两个工作区：
+左侧顶部的模式开关用于切换三个工作区：
 
 - **K8s**：集群管理、资源浏览器、集群概览、Helm 发布、安全中心
 - **连接**：本地终端、SSH 主机、Telnet、串口、VNC、SSH 隧道
+- **KVM**：通过 SSH 管理远端 libvirt/QEMU 虚拟机
 
 ### 新建连接
 

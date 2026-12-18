@@ -8,11 +8,16 @@ interface Props {
   password?: string;
   visible?: boolean;
   onClose: () => void;
+  /** 自定义 WebSocket 地址；KVM 控制台通过 SSH 主机转发时使用。 */
+  wsUrl?: string;
+  /** 自定义标题，例如虚拟机显示名。 */
+  title?: string;
+  subtitle?: string;
 }
 
 type Status = 'connecting' | 'connected' | 'disconnected' | 'error';
 
-export function VncPanel({ host, port, password, visible = true, onClose }: Props) {
+export function VncPanel({ host, port, password, visible = true, onClose, wsUrl, title, subtitle }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>('connecting');
   const [error, setError] = useState('');
@@ -26,7 +31,7 @@ export function VncPanel({ host, port, password, visible = true, onClose }: Prop
     setStatus('connecting');
     setError('');
     try {
-      rfb = new RFB(target, api.vncWsUrl(host, port), {
+      rfb = new RFB(target, wsUrl ?? api.vncWsUrl(host, port), {
         credentials: { password: password ?? '' },
         shared: true,
       });
@@ -36,8 +41,9 @@ export function VncPanel({ host, port, password, visible = true, onClose }: Prop
       rfb.addEventListener('connect', () => {
         if (!disposed) setStatus('connected');
       });
-      rfb.addEventListener('disconnect', () => {
+      rfb.addEventListener('disconnect', (event: any) => {
         if (!disposed) {
+          if (!event?.detail?.clean && !error) setError(event?.detail?.reason || 'VNC 连接已断开或认证失败');
           setStatus((prev) => (prev === 'error' ? prev : 'disconnected'));
         }
       });
@@ -64,7 +70,7 @@ export function VncPanel({ host, port, password, visible = true, onClose }: Prop
         /* ignore */
       }
     };
-  }, [host, port, password, attempt]);
+  }, [host, port, password, attempt, wsUrl]);
 
   useEffect(() => {
     if (!visible) return;
@@ -82,9 +88,9 @@ export function VncPanel({ host, port, password, visible = true, onClose }: Prop
     <div className="ssh-view vnc-view">
       <header className="ssh-head">
         <div>
-          <div className="eyebrow">VNC</div>
+          <div className="eyebrow">{subtitle || 'VNC'}</div>
           <h2>
-            {host}:{port}{' '}
+            {title || `${host}:${port}`}{' '}
             <span className="muted mono-sm">
               {status === 'connected' ? '已连接' : status === 'connecting' ? '连接中' : status === 'error' ? '失败' : '已断开'}
             </span>

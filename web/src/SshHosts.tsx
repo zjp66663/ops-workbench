@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { SshHost } from './api';
 import { Icon } from './icons';
 
@@ -8,9 +8,11 @@ interface Props {
   onEdit: (host: SshHost) => void;
   onConnect: (host: SshHost) => void;
   onRemove: (host: SshHost) => void;
+  onContextMenu?: (event: ReactMouseEvent, host: SshHost) => void;
+  extraConnectionCount?: number;
 }
 
-export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove }: Props) {
+export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextMenu, extraConnectionCount = 0 }: Props) {
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -36,7 +38,10 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove }: Props) {
           />
         </div>
         <div className="host-toolbar-right">
-          <span className="muted">{filtered.length} / {hosts.length} 台主机</span>
+          <span className="muted">
+            {filtered.length} / {hosts.length} 台 SSH 主机
+            {extraConnectionCount > 0 ? ` · 另有 ${extraConnectionCount} 个连接` : ''}
+          </span>
         </div>
       </div>
 
@@ -44,7 +49,11 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove }: Props) {
         <div className="empty-card">
           <Icon name="terminal" size={22} />
           <div className="empty-title">还没有 SSH 主机</div>
-          <div className="muted">添加主机后可以在左侧「SSH」栏、主机列表或命令面板里一键连接；支持文件夹分组和保存加密密码</div>
+          <div className="muted">
+            {extraConnectionCount > 0
+              ? '其他类型的连接已显示在左侧文件夹中；添加 SSH 主机后可在这里统一管理。'
+              : '添加主机后可以在左侧「连接」栏、主机列表或命令面板里一键连接；支持文件夹分组和保存加密密码'}
+          </div>
           <button className="btn primary" onClick={onAdd}>添加 SSH 主机</button>
         </div>
       ) : (
@@ -63,7 +72,7 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove }: Props) {
             </thead>
             <tbody>
               {filtered.map((host) => (
-                <tr key={host.id} onDoubleClick={() => onConnect(host)}>
+                <tr key={host.id} onDoubleClick={() => onConnect(host)} onContextMenu={(event) => onContextMenu?.(event, host)}>
                   <td>
                     <div className="host-name-cell">
                       <span className="rail-avatar ssh-avatar"><Icon name="terminal" size={12} /></span>

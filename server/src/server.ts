@@ -33,6 +33,8 @@ import { handleTelnetWebSocket } from './telnet.ts';
 import { handleSerialWebSocket, listSerialPorts } from './serial.ts';
 import { handleVncWebSocket } from './vnc.ts';
 import { handleSshTunnelWebSocket } from './sshtunnel.ts';
+import { getKvmVmDetail, listKvmVms, runKvmAction, setKvmAutostart, updateKvmConfig } from './kvm.ts';
+import { handleKvmVncWebSocket } from './kvmvnc.ts';
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -160,7 +162,8 @@ export function createApp(initial: Cluster | null | ClusterRegistry, cfg: AppCon
       url.pathname !== '/api/telnet/ws' &&
       url.pathname !== '/api/serial/ws' &&
       url.pathname !== '/api/vnc/ws' &&
-      url.pathname !== '/api/ssh-tunnel/ws'
+      url.pathname !== '/api/ssh-tunnel/ws' &&
+      url.pathname !== '/api/kvm/vnc/ws'
     ) {
       socket.destroy();
       return;
@@ -185,6 +188,12 @@ export function createApp(initial: Cluster | null | ClusterRegistry, cfg: AppCon
         if (!host) ws.close(1008, '缺少 host');
         else handleVncWebSocket(ws, host, port);
       } else if (url.pathname === '/api/ssh-tunnel/ws') handleSshTunnelWebSocket(ws);
+      else if (url.pathname === '/api/kvm/vnc/ws') {
+        const hostId = url.searchParams.get('hostId') ?? '';
+        const name = url.searchParams.get('name') ?? '';
+        if (!hostId || !name) ws.close(1008, '缺少 hostId 或虚拟机名称');
+        else void handleKvmVncWebSocket(ws, hostId, name);
+      }
       else void handleExec(registry, cfg, ws, url);
     });
   });
@@ -500,6 +509,50 @@ async function handleApi(
     } catch (err) {
       return sendJson(res, 200, { items: [], error: errorMessage(err) });
     }
+  }
+
+  if (method === 'GET' && path === '/api/kvm/vms') {
+    const hostId = q.get('hostId') ?? '';
+    if (!hostId) throw new HttpError(400, '缺少 SSH 主机 ID。');
+    return sendJson(res, 200, { vms: await listKvmVms(hostId) });
+  }
+
+  if (method === 'GET' && path === '/api/kvm/vm') {
+    const hostId = q.get('hostId') ?? '';
+    const name = q.get('name') ?? '';
+    if (!hostId || !name) throw new HttpError(400, '缺少 SSH 主机 ID 或虚拟机名称。');
+    return sendJson(res, 200, await getKvmVmDetail(hostId, name));
+  }
+
+  if (method === 'POST' && path === '/api/kvm/action') {
+    writable();
+    const body = await readJson(req);
+    const hostId = String(body?.hostId ?? '');
+    const name = String(body?.name ?? '');
+    const action = String(body?.action ?? '');
+    if (!hostId || !name || !action) throw new HttpError(400, '缺少 hostId、虚拟机名称或操作类型。');
+    return sendJson(res, 200, { message: await runKvmAction(hostId, name, action) });
+  }
+
+  if (method === 'POST' && path === '/api/kvm/autostart') {
+    writable();
+    const body = await readJson(req);
+    const hostId = String(body?.hostId ?? '');
+    const name = String(body?.name ?? '');
+    if (!hostId || !name) throw new HttpError(400, '缺少 hostId 或虚拟机名称。');
+    return sendJson(res, 200, { message: await setKvmAutostart(hostId, name, Boolean(body?.autostart)) });
+  }
+
+  if (method === 'POST' && path === '/api/kvm/config') {
+    writable();
+    const body = await readJson(req);
+    const hostId = String(body?.hostId ?? '');
+    const name = String(body?.name ?? '');
+    if (!hostId || !name) throw new HttpError(400, '缺少 hostId 或虚拟机名称。');
+    const update: { vcpus?: number; memoryKb?: number } = {};
+    if (body?.vcpus !== undefined) update.vcpus = Number(body.vcpus);
+    if (body?.memoryKb !== undefined) update.memoryKb = Number(body.memoryKb);
+    return sendJson(res, 200, { message: await updateKvmConfig(hostId, name, update) });
   }
 
   if (method === 'GET' && path === '/api/security/scan') {
