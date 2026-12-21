@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { api, type AccessResult } from './api';
 import type { Settings } from './settings';
-import { DEFAULT_SETTINGS } from './settings';
+import { APP_THEMES, DEFAULT_SETTINGS, resolvedTheme } from './settings';
+import { TERMINAL_THEME_OPTIONS, resolveTerminalTheme } from './features/terminal/appearance';
 
 interface Props {
   settings: Settings;
@@ -14,6 +15,20 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
   const [access, setAccess] = useState<AccessResult | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagError, setDiagError] = useState('');
+  const [activeSection, setActiveSection] = useState('settings-appearance');
+  const sections = [
+    { id: 'settings-appearance', label: '外观' },
+    { id: 'settings-startup', label: '启动与刷新' },
+    { id: 'settings-logs', label: '日志与 Shell' },
+    { id: 'settings-terminal', label: '终端外观' },
+    { id: 'settings-diagnostics', label: '权限诊断' },
+    { id: 'settings-about', label: '关于' },
+  ];
+  const jumpTo = (id: string) => {
+    setActiveSection(id);
+    document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+  const terminalPreviewTheme = resolveTerminalTheme(settings.terminalTheme, resolvedTheme(settings.theme));
 
   const runDiagnostics = async () => {
     setDiagBusy(true);
@@ -35,23 +50,43 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
           <button className="btn ghost" onClick={onClose} aria-label="关闭" title="关闭">✕</button>
         </header>
 
-        <div className="settings-body">
-          <section className="setting-section">
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="设置分类">
+            {sections.map((section) => (
+              <button
+                key={section.id}
+                className={activeSection === section.id ? 'active' : ''}
+                onClick={() => jumpTo(section.id)}
+              >
+                {section.label}
+              </button>
+            ))}
+          </nav>
+          <div className="settings-body">
+          <section className="setting-section" id="settings-appearance">
             <h3>外观</h3>
-            <div className="setting-row">
+            <div className="setting-row theme-row">
               <div>
                 <div className="setting-label">主题</div>
-                <div className="setting-hint">深色为石墨+香槟金；浅色为暖纸色</div>
+                <div className="setting-hint">选择应用整体配色方案，修改后立即生效并保存</div>
               </div>
               <div className="setting-control">
-                <div className="seg">
-                  {(['dark', 'light', 'system'] as const).map((value) => (
+                <div className="theme-grid">
+                  {APP_THEMES.map((option) => (
                     <button
-                      key={value}
-                      className={`seg-item ${settings.theme === value ? 'active' : ''}`}
-                      onClick={() => update({ theme: value })}
+                      key={option.value}
+                      className={`theme-option ${settings.theme === option.value ? 'active' : ''}`}
+                      onClick={() => update({ theme: option.value })}
                     >
-                      {value === 'dark' ? '深色' : value === 'light' ? '浅色' : '跟随系统'}
+                      <span className={`theme-swatch theme-swatch-${option.value}`}>
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                      <span className="theme-option-text">
+                        <b>{option.label}</b>
+                        <small>{option.hint}</small>
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -68,7 +103,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             </div>
           </section>
 
-          <section className="setting-section">
+          <section className="setting-section" id="settings-startup">
             <h3>启动与刷新</h3>
             <div className="setting-row">
               <div>
@@ -93,7 +128,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             </div>
           </section>
 
-          <section className="setting-section">
+          <section className="setting-section" id="settings-logs">
             <h3>日志与终端</h3>
             <div className="setting-row">
               <div>
@@ -143,10 +178,81 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
                 </datalist>
               </div>
             </div>
+          </section>
+
+          <section className="setting-section" id="settings-terminal">
+            <h3>终端外观</h3>
+            <div
+              className="terminal-preview"
+              style={{
+                background: terminalPreviewTheme.background ?? '#0b0c0e',
+                color: terminalPreviewTheme.foreground ?? '#eceae5',
+                fontFamily: settings.terminalFontFamily,
+                fontSize: settings.terminalFontSize,
+                lineHeight: settings.terminalLineHeight,
+                letterSpacing: settings.terminalLetterSpacing,
+              }}
+            >
+              <div>
+                <span style={{ color: terminalPreviewTheme.green ?? terminalPreviewTheme.foreground }}>root@ops</span>
+                <span>:~$ </span>
+                <span>ls -la</span>
+              </div>
+              <div>
+                <span style={{ color: terminalPreviewTheme.blue ?? terminalPreviewTheme.foreground }}>drwxr-xr-x</span>
+                {'  '}root root 4096 Dec 21 14:30{'  '}
+                <span style={{ color: terminalPreviewTheme.cyan ?? terminalPreviewTheme.foreground }}>deploy</span>
+              </div>
+              <div>
+                <span style={{ color: terminalPreviewTheme.yellow ?? terminalPreviewTheme.foreground }}>ready</span>
+                {'  '}Everything is under control.
+              </div>
+            </div>
+
             <div className="setting-row">
               <div>
-                <div className="setting-label">终端字体大小</div>
-                <div className="setting-hint">9–28 px，适用于本地终端、SSH 终端和容器终端</div>
+                <div className="setting-label">终端配色</div>
+                <div className="setting-hint">独立于应用全局深色 / 浅色主题</div>
+              </div>
+              <div className="setting-control">
+                <select
+                  className="field setting-select"
+                  value={settings.terminalTheme}
+                  onChange={(e) => update({ terminalTheme: e.target.value as Settings['terminalTheme'] })}
+                >
+                  {TERMINAL_THEME_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label} · {option.hint}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">字体</div>
+                <div className="setting-hint">支持 CSS font-family 列表，找不到时回退到等宽字体</div>
+              </div>
+              <div className="setting-control">
+                <input
+                  className="field setting-text"
+                  list="terminal-font-suggestions"
+                  value={settings.terminalFontFamily}
+                  onChange={(e) => update({ terminalFontFamily: e.target.value })}
+                />
+                <datalist id="terminal-font-suggestions">
+                  <option value="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" />
+                  <option value="Cascadia Mono, Consolas, monospace" />
+                  <option value="Consolas, monospace" />
+                  <option value="JetBrains Mono, Consolas, monospace" />
+                  <option value="Fira Code, Consolas, monospace" />
+                </datalist>
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">字体大小</div>
+                <div className="setting-hint">9–28 px，适用于所有终端</div>
               </div>
               <div className="setting-control">
                 <input
@@ -162,9 +268,104 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
                 />
               </div>
             </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">行高</div>
+                <div className="setting-hint">1.0–2.0 倍，较小值更紧凑</div>
+              </div>
+              <div className="setting-control">
+                <input
+                  className="field setting-number"
+                  type="number"
+                  min={1}
+                  max={2}
+                  step={0.05}
+                  value={settings.terminalLineHeight}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    if (Number.isFinite(value) && value >= 1 && value <= 2) update({ terminalLineHeight: value });
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">字符间距</div>
+                <div className="setting-hint">-1 至 4 px，0 为默认</div>
+              </div>
+              <div className="setting-control">
+                <input
+                  className="field setting-number"
+                  type="number"
+                  min={-1}
+                  max={4}
+                  step={0.1}
+                  value={settings.terminalLetterSpacing}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    if (Number.isFinite(value) && value >= -1 && value <= 4) update({ terminalLetterSpacing: value });
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">光标样式</div>
+                <div className="setting-hint">块状、下划线或竖线</div>
+              </div>
+              <div className="setting-control">
+                <select
+                  className="field setting-select"
+                  value={settings.terminalCursorStyle}
+                  onChange={(e) => update({ terminalCursorStyle: e.target.value as Settings['terminalCursorStyle'] })}
+                >
+                  <option value="block">块状</option>
+                  <option value="underline">下划线</option>
+                  <option value="bar">竖线</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">光标闪烁</div>
+                <div className="setting-hint">关闭后光标保持常亮</div>
+              </div>
+              <div className="setting-control">
+                <input
+                  type="checkbox"
+                  checked={settings.terminalCursorBlink}
+                  onChange={(e) => update({ terminalCursorBlink: e.target.checked })}
+                />
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">回滚行数</div>
+                <div className="setting-hint">保留 100–100000 行历史输出</div>
+              </div>
+              <div className="setting-control">
+                <input
+                  className="field setting-number"
+                  type="number"
+                  min={100}
+                  max={100000}
+                  step={100}
+                  value={settings.terminalScrollback}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    if (Number.isInteger(value) && value >= 100 && value <= 100000) update({ terminalScrollback: value });
+                  }}
+                />
+              </div>
+            </div>
           </section>
 
-          <section className="setting-section">
+          <section className="setting-section" id="settings-diagnostics">
             <h3>权限诊断</h3>
             <div className="setting-row">
               <div>
@@ -193,10 +394,10 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             )}
           </section>
 
-          <section className="setting-section">
+          <section className="setting-section" id="settings-about">
             <h3>关于</h3>
             <div className="setting-row">
-              <div className="setting-label">K8s 控制台 1.1.0</div>
+              <div className="setting-label">运维工作台 1.2.3</div>
               <div className="setting-hint">桌面版内置本地服务；地址与凭据只在本机内存，集群路径登记保存在 ~/.k8s-console/clusters.json</div>
             </div>
             <div className="setting-row">
@@ -206,6 +407,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
               </div>
             </div>
           </section>
+        </div>
         </div>
 
         <footer>

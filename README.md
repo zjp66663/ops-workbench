@@ -26,6 +26,8 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 
 - **Kubernetes 管理**：多集群、多命名空间、资源详情、YAML 编辑、日志、终端、指标、备份与还原
 - **多协议连接**：本地终端、SSH、SFTP、SSH 隧道、Telnet、串口、VNC
+- **资产管理**：收藏、最近连接、标签、备注和资产详情抽屉；嵌套资产文件夹与类型图标
+- **快捷命令**：支持 `{{host}}`、`{{username}}`、`{{port}}`、`{{folder}}` 变量模板
 - **运维效率**：命令面板、工作区标签、底部 Dock、服务器信息侧栏、端口转发管理
 - **现代化界面**：深色 / 浅色主题、紧凑模式、响应式布局、可持久化的布局与偏好
 - **原生体验**：真正 PTY 本地终端、Electron safeStorage 凭据加密、Windows 安装包
@@ -41,7 +43,7 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.2.exe
+OpsWorkbench-Setup-1.2.3.exe
 ```
 
 说明：
@@ -78,12 +80,12 @@ OpsWorkbench-Setup-1.2.2.exe
 | 连接类型 | 能力 |
 |---|---|
 | **本地终端** | node-pty + Windows ConPTY，支持 PowerShell、Tab 补全、Ctrl+C、全屏交互程序和中文输入输出 |
-| **SSH** | 多主机分组、密码/私钥认证、主机指纹校验、safeStorage 加密保存凭据、多标签、分屏、同步输入、快捷命令 |
-| **SFTP** | 双栏 Xftp 风格界面、多选、拖拽、递归目录上传下载、并行队列、字节级进度、取消传输、目录比对、可调列宽、在线编辑 ≤512KB |
+| **SSH** | 多主机分组和嵌套文件夹、资产类型图标（自动识别/手动选择）、密码/私钥认证、主机指纹校验、safeStorage 加密保存凭据、多标签、分屏、同步输入、快捷命令 |
+| **SFTP** | 双栏文件管理界面、多选、拖拽、递归目录上传下载、并行队列、字节级进度、取消传输、目录比对、可调列宽、在线编辑 ≤512KB |
 | **SSH 隧道** | 本地端口转发，自动分配本地端口，仅监听 `127.0.0.1`，密码仅保存在会话内存 |
 | **Telnet** | TCP 连接、基础 Telnet 协商、窗口尺寸 NAWS 协商、xterm 终端 |
 | **串口** | serialport 枚举串口，支持波特率、数据位、停止位、校验位，xterm 终端 |
-| **VNC** | noVNC 嵌入、WebSocket → VNC TCP 代理、缩放手势/画面、密码按需询问 |
+| **VNC** | noVNC 嵌入、WebSocket → VNC TCP 代理、缩放手势/画面、密码按需询问，可选使用系统 safeStorage 加密保存 |
 
 ![新建连接菜单](assets/screenshots/new-connection-menu.png)
 
@@ -92,7 +94,7 @@ OpsWorkbench-Setup-1.2.2.exe
 - **真正的 PTY**：本地终端通过 node-pty/ConPTY 提供原生交互体验
 - **服务器信息面板**：SSH 终端左侧实时展示 CPU、内存、磁盘、上传/下载速率；点击打开服务器概览，查看 CPU 核心、内存/Swap、磁盘、网络、系统与运行时间
 - **底部 Dock**：终端与端口转发共享底部 Dock，可拖动高度、最大化和持久化状态
-- **终端偏好**：统一设置本地、SSH、容器终端字体大小
+- **终端外观**：本地、SSH、容器终端独立于应用主题的配色方案、字体、字号、行高、字符间距、光标样式与闪烁、回滚行数；SSH 终端“更多操作”里可直接打开终端外观设置
 - **AI 排障助手**：支持 OpenAI 兼容 Chat Completions 接口，可通过当前 SSH 会话执行命令并分析输出
 - **权限诊断**：检查当前 kubeconfig 对命名空间、节点、Pod、CRD 的访问能力
 - **主题与密度**：深色 / 浅色 / 跟随系统；紧凑模式和普通模式
@@ -109,12 +111,32 @@ OpsWorkbench-Setup-1.2.2.exe
 - 支持开启/关闭开机自启
 - 查看虚拟机详情、快照列表和完整 Domain XML
 - 支持通过 SSH 转发的 VNC 控制台直接操作运行中的虚拟机
+- 支持虚拟机快照创建、恢复和删除
 - 支持修改虚拟机持久配置中的 vCPU 数量与内存大小
 - 顶部提供统一磁盘转换入口，支持关机虚拟机磁盘与 KVM 主机本地磁盘文件：qcow2、raw、vmdk、vdi、vhdx、vpc，输出到新文件
 - 复用「连接」模块已保存的 SSH 主机即可使用，支持密码保存和主机指纹校验
 - 只读模式会阻止 KVM 启停和修改操作
 
 使用前请在「连接」模块添加一台可通过 SSH 登录并安装 libvirt 的 Linux 主机，保存登录凭据后回到 KVM 工作区选择该主机。
+
+### 本地文件搜索（Everything）
+
+新增独立的 **搜索** 工作区，集成 voidtools Everything 的本地索引和命令行工具 `es.exe`：
+
+- 支持 Everything 原生搜索语法：`ext:pdf`、`ext:exe;dll`、`path:D:\VMs`、`size:>100mb`、`content:关键词`
+- 支持限定目录和返回数量
+- 结果展示文件/目录、大小、修改时间
+- 支持打开文件、在资源管理器中定位、复制完整路径
+- Everything 未运行时可在页面中一键启动
+- 应用会优先检测桌面和常见安装目录中的 Everything；也支持环境变量指定路径
+- 安装包内置 Everything 便携版与 `es.exe`，不需要单独安装 Everything 或 CLI
+
+可选环境变量：
+
+```text
+K8S_CONSOLE_EVERYTHING_EXE   指定 Everything.exe 路径
+K8S_CONSOLE_EVERYTHING_ES    指定 es.exe 路径
+```
 
 ---
 
@@ -164,7 +186,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.2.exe
+dist-installer/OpsWorkbench-Setup-1.2.3.exe
 ```
 
 ---
@@ -173,11 +195,12 @@ dist-installer/OpsWorkbench-Setup-1.2.2.exe
 
 ### 模式切换
 
-左侧顶部的模式开关用于切换三个工作区：
+顶部全局导航用于切换四个工作区：
 
-- **K8s**：集群管理、资源浏览器、集群概览、Helm 发布、安全中心
 - **连接**：本地终端、SSH 主机、Telnet、串口、VNC、SSH 隧道
+- **K8s**：集群管理、资源浏览器、集群概览、Helm 发布、安全中心
 - **KVM**：通过 SSH 管理远端 libvirt/QEMU 虚拟机
+- **搜索**：通过 Everything 索引查找 Windows 本地文件
 
 ### 新建连接
 
@@ -307,7 +330,7 @@ flowchart LR
 - SSH 密码/私钥口令在桌面版通过 Electron `safeStorage`（Windows DPAPI）加密保存
 - 页面粘贴的 kubeconfig 只保存在进程内存；路径导入只保存路径和显示名
 - Telnet 为明文协议，建议仅在内网设备场景使用
-- 串口与 VNC 需要相应硬件/网络目标；VNC 密码按需询问，不默认写入持久化
+- 串口与 VNC 需要相应硬件/网络目标；VNC 密码默认只在当前会话内存中使用，文件夹连接可勾选“保存密码”，通过 Electron safeStorage 加密保存，不写入 localStorage
 - 本地服务默认监听 `127.0.0.1`；绑定非回环地址时会启用 token 校验
 - 这是单用户桌面工具，没有多用户、RBAC 和审计后台；多人部署请前置认证代理
 

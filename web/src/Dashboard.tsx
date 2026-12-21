@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Meta, type MetricsResult } from './api';
 import { Icon } from './icons';
+import { usageTone } from './usage';
 import {
   age,
   formatCpuValue,
@@ -156,7 +157,7 @@ export function Dashboard({ meta, refreshKey, metrics, onOpen }: Props) {
   }
   const clusterCpuPct = allocCpu ? Math.min(100, (usedCpu / allocCpu) * 100) : 0;
   const clusterMemPct = allocMem ? Math.min(100, (usedMem / allocMem) * 100) : 0;
-  const pctTone = (pct: number): 'ok' | 'warn' | 'bad' => (pct >= 85 ? 'bad' : pct >= 60 ? 'warn' : 'ok');
+const pctTone = (pct: number): 'ok' | 'warn' | 'bad' => usageTone(pct);
   const showMetrics = Boolean(metrics?.available);
 
   return (
@@ -203,6 +204,7 @@ export function Dashboard({ meta, refreshKey, metrics, onOpen }: Props) {
               value={`${clusterCpuPct.toFixed(1)}%`}
               sub={`${formatCpuValue(usedCpu)} / ${formatCpuValue(allocCpu)}`}
               tone={pctTone(clusterCpuPct)}
+              usage
               onClick={() => onOpen('nodes')}
             />
             <StatCard
@@ -211,6 +213,7 @@ export function Dashboard({ meta, refreshKey, metrics, onOpen }: Props) {
               value={`${clusterMemPct.toFixed(1)}%`}
               sub={`${formatMemoryValue(usedMem)} / ${formatMemoryValue(allocMem)}`}
               tone={pctTone(clusterMemPct)}
+              usage
               onClick={() => onOpen('nodes')}
             />
           </>
@@ -343,6 +346,7 @@ function StatCard({
   value,
   sub,
   tone,
+  usage = false,
   onClick,
 }: {
   icon: string;
@@ -350,10 +354,11 @@ function StatCard({
   value: string;
   sub: string;
   tone: 'ok' | 'warn' | 'bad' | 'muted';
+  usage?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button className={`stat-card tone-${tone}`} onClick={onClick}>
+    <button className={`stat-card tone-${tone} ${usage ? 'usage-card' : ''}`} onClick={onClick}>
       <span className="stat-icon"><Icon name={icon} size={18} /></span>
       <span className="stat-body">
         <span className="stat-label">{label}</span>

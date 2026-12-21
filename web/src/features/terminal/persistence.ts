@@ -7,7 +7,7 @@ export type TerminalSessionKind = 'ssh' | 'local' | 'telnet' | 'serial' | 'vnc' 
 export interface TerminalSessionOptions {
   telnet?: { host: string; port: number };
   serial?: { path: string; baudRate: number; dataBits: number; stopBits: number; parity: string };
-  vnc?: { host: string; port: number; password?: string };
+  vnc?: { host: string; port: number; password?: string; savePassword?: boolean };
   tunnel?: {
     host: string;
     port: number;

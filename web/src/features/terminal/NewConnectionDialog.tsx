@@ -6,20 +6,45 @@ interface Props {
   kind: 'telnet' | 'serial' | 'vnc';
   onClose: () => void;
   onConnect: (kind: 'telnet' | 'serial' | 'vnc', host: SshHost, options: TerminalSessionOptions) => void;
+  initialHost?: SshHost;
+  initialOptions?: TerminalSessionOptions;
+  allowSavePassword?: boolean;
+  secureStorage?: boolean;
 }
 
-export function NewConnectionDialog({ kind, onClose, onConnect }: Props) {
-  const [name, setName] = useState('');
-  const [host, setHost] = useState('127.0.0.1');
-  const [port, setPort] = useState(kind === 'telnet' ? '23' : '5900');
-  const [password, setPassword] = useState('');
+export function NewConnectionDialog({
+  kind,
+  onClose,
+  onConnect,
+  initialHost,
+  initialOptions,
+  allowSavePassword = false,
+  secureStorage = false,
+}: Props) {
+  const initialTelnet = initialOptions?.telnet;
+  const initialVnc = initialOptions?.vnc;
+  const initialSerial = initialOptions?.serial;
+  const editing = Boolean(initialHost || initialOptions);
+  const [name, setName] = useState(initialHost?.name ?? '');
+  const [host, setHost] = useState(
+    kind === 'telnet'
+      ? initialTelnet?.host ?? initialHost?.host ?? '127.0.0.1'
+      : initialVnc?.host ?? initialHost?.host ?? '127.0.0.1',
+  );
+  const [port, setPort] = useState(
+    kind === 'telnet'
+      ? String(initialTelnet?.port ?? initialHost?.port ?? 23)
+      : String(initialVnc?.port ?? initialHost?.port ?? 5900),
+  );
+  const [password, setPassword] = useState(initialVnc?.password ?? '');
+  const [savePassword, setSavePassword] = useState(Boolean(initialVnc?.savePassword));
   const [ports, setPorts] = useState<SerialPortInfo[]>([]);
   const [loadingPorts, setLoadingPorts] = useState(false);
-  const [serialPath, setSerialPath] = useState('');
-  const [baudRate, setBaudRate] = useState('115200');
-  const [dataBits, setDataBits] = useState('8');
-  const [stopBits, setStopBits] = useState('1');
-  const [parity, setParity] = useState('none');
+  const [serialPath, setSerialPath] = useState(initialSerial?.path ?? initialHost?.host ?? '');
+  const [baudRate, setBaudRate] = useState(String(initialSerial?.baudRate ?? 115200));
+  const [dataBits, setDataBits] = useState(String(initialSerial?.dataBits ?? 8));
+  const [stopBits, setStopBits] = useState(String(initialSerial?.stopBits ?? 1));
+  const [parity, setParity] = useState(initialSerial?.parity ?? 'none');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -57,7 +82,7 @@ export function NewConnectionDialog({ kind, onClose, onConnect }: Props) {
       const stops = Number(stopBits);
       const label = name.trim() || `串口 ${serialPath.trim()}`;
       const syntheticHost: SshHost = {
-        id: `serial-${Date.now()}`,
+        id: initialHost?.id ?? `serial-${Date.now()}`,
         name: label,
         host: serialPath.trim(),
         port: 0,
@@ -87,7 +112,7 @@ export function NewConnectionDialog({ kind, onClose, onConnect }: Props) {
     }
     const label = name.trim() || `${kind === 'telnet' ? 'Telnet' : 'VNC'} ${targetHost}:${targetPort}`;
     const syntheticHost: SshHost = {
-      id: `${kind}-${Date.now()}`,
+      id: initialHost?.id ?? `${kind}-${Date.now()}`,
       name: label,
       host: targetHost,
       port: targetPort,
@@ -97,15 +122,26 @@ export function NewConnectionDialog({ kind, onClose, onConnect }: Props) {
     if (kind === 'telnet') {
       onConnect('telnet', syntheticHost, { telnet: { host: targetHost, port: targetPort } });
     } else {
-      onConnect('vnc', syntheticHost, { vnc: { host: targetHost, port: targetPort, password: password || undefined } });
+      onConnect('vnc', syntheticHost, {
+        vnc: {
+          host: targetHost,
+          port: targetPort,
+          password: password || undefined,
+          savePassword: Boolean(allowSavePassword && secureStorage && savePassword && password),
+        },
+      });
     }
   };
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="modal new-connection-modal" role="dialog" aria-label="新建连接">
+      <div className="modal new-connection-modal" role="dialog" aria-label={editing ? '编辑连接' : '新建连接'}>
         <header>
-          <h2>{kind === 'telnet' ? '新建 Telnet 连接' : kind === 'serial' ? '打开串口' : '新建 VNC 连接'}</h2>
+          <h2>
+            {editing
+              ? kind === 'telnet' ? '编辑 Telnet 连接' : kind === 'serial' ? '编辑串口连接' : '编辑 VNC 连接'
+              : kind === 'telnet' ? '新建 Telnet 连接' : kind === 'serial' ? '打开串口' : '新建 VNC 连接'}
+          </h2>
           <button className="btn tiny" onClick={onClose}>关闭</button>
         </header>
         {error && <div className="banner error-text">{error}</div>}
@@ -180,21 +216,47 @@ export function NewConnectionDialog({ kind, onClose, onConnect }: Props) {
                 <input className="field" type="number" value={port} onChange={(event) => setPort(event.target.value)} />
               </label>
               {kind === 'vnc' && (
-                <label className="field-group">
+                <div className="field-group">
                   <span>VNC 密码（可选）</span>
-                  <input className="field" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="不保存到磁盘" />
-                </label>
+                  <input
+                    className="field"
+                    type="password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    placeholder={allowSavePassword && secureStorage ? '可保存到系统安全存储' : '不保存到磁盘'}
+                  />
+                  {allowSavePassword && (
+                    <label className="password-save-option">
+                      <input
+                        type="checkbox"
+                        checked={savePassword && Boolean(secureStorage)}
+                        disabled={!secureStorage}
+                        onChange={(event) => setSavePassword(event.target.checked)}
+                      />
+                      保存密码（系统安全存储）
+                    </label>
+                  )}
+                  {allowSavePassword && !secureStorage && (
+                    <span className="setting-hint">当前运行环境不支持安全保存密码，请使用桌面版。</span>
+                  )}
+                </div>
               )}
             </>
           )}
         </div>
         <footer>
           <span className="muted">
-            {kind === 'serial' ? '串口数据可能包含二进制内容，请确认设备使用文本协议' : kind === 'telnet' ? 'Telnet 为明文协议，注意网络安全' : 'VNC 密码仅在当前会话内存中使用'}
+            {kind === 'serial'
+              ? '串口数据可能包含二进制内容，请确认设备使用文本协议'
+              : kind === 'telnet'
+                ? 'Telnet 为明文协议，注意网络安全'
+                : allowSavePassword && secureStorage && savePassword
+                  ? 'VNC 密码会通过系统安全存储（safeStorage）加密保存'
+                  : 'VNC 密码仅在当前会话内存中使用'}
           </span>
           <div className="spacer" />
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" onClick={submit}>连接</button>
+          <button className="btn primary" onClick={submit}>{editing ? '保存修改' : '连接'}</button>
         </footer>
       </div>
     </div>

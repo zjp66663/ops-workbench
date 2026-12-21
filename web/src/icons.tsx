@@ -213,6 +213,43 @@ const P: Record<string, ReactNode> = {
       <path d="M4 21h16" />
     </>
   ),
+  power: (
+    <>
+      <path d="M12 2v10" />
+      <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
+    </>
+  ),
+  pause: (
+    <>
+      <path d="M8 5v14M16 5v14" />
+    </>
+  ),
+  play: (
+    <>
+      <path d="m7 4 12 8-12 8V4Z" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="8" y="8" width="12" height="12" rx="2" />
+      <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 16V4M7 9l5-5 5 5M4 20h16" />
+    </>
+  ),
+  download: (
+    <>
+      <path d="M12 4v12M7 11l5 5 5-5M4 20h16" />
+    </>
+  ),
+  transfer: (
+    <>
+      <path d="M4 7h15M15 3l4 4-4 4M20 17H5M9 13l-4 4 4 4" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16, className }: { name: string; size?: number; className?: string }) {

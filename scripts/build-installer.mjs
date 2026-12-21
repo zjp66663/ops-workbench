@@ -34,7 +34,11 @@ const packNodeModules = join(packApp, 'node_modules');
 if (existsSync(packNodeModules)) {
   cpSync(packNodeModules, join(appDir, 'node_modules'), { recursive: true, dereference: true });
 }
-const version = '1.2.2';
+const packTools = join(packApp, 'tools');
+if (existsSync(packTools)) {
+  cpSync(packTools, join(appDir, 'tools'), { recursive: true, dereference: true });
+}
+const version = '1.2.3';
 writeFileSync(
   join(appDir, 'package.json'),
   JSON.stringify(
@@ -71,8 +75,8 @@ const config = {
   asar: true,
   npmRebuild: false,
   nodeGypRebuild: false,
-  asarUnpack: ['node_modules/node-pty/**', 'node_modules/serialport/**', 'node_modules/@serialport/**'],
-  files: ['main.cjs', 'preload.cjs', 'server.cjs', 'package.json', 'icon.png', 'node_modules/**'],
+    asarUnpack: ['node_modules/node-pty/**', 'node_modules/serialport/**', 'node_modules/@serialport/**', 'tools/**'],
+    files: ['main.cjs', 'preload.cjs', 'server.cjs', 'package.json', 'icon.png', 'node_modules/**', 'tools/**'],
   win: {
     target: [{ target: 'nsis', arch: ['x64'] }],
     icon,

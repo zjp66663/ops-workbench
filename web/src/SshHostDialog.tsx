@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, type SshHost } from './api';
+import { ASSET_ICON_OPTIONS, AssetIcon, type AssetIconKind } from './assetIcons';
 
 interface Props {
   host?: SshHost;
@@ -19,6 +20,10 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
   const [username, setUsername] = useState(host?.username ?? 'root');
   const [auth, setAuth] = useState<'password' | 'key'>(host?.auth ?? 'password');
   const [group, setGroup] = useState(host?.group ?? initialGroup ?? '');
+  const [icon, setIcon] = useState<AssetIconKind>((host?.icon as AssetIconKind) || 'auto');
+  const [favorite, setFavorite] = useState(Boolean(host?.favorite));
+  const [tags, setTags] = useState((host?.tags ?? []).join(', '));
+  const [notes, setNotes] = useState(host?.notes ?? '');
   const [keyPath, setKeyPath] = useState(host?.keyPath ?? '');
   const [fingerprint, setFingerprint] = useState(host?.fingerprint ?? '');
   const [hasSavedSecret, setHasSavedSecret] = useState(Boolean(host?.hasSavedSecret));
@@ -52,6 +57,10 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
         username: username.trim(),
         auth,
         group: group.trim() || undefined,
+        icon: icon === 'auto' ? undefined : icon,
+        favorite,
+        tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
+        notes: notes.trim(),
         keyPath: auth === 'key' ? keyPath.trim() : undefined,
         savePassword: secureStorage ? saveSecret : false,
         ...(secureStorage && saveSecret ? (auth === 'key' ? { passphrase: secret } : { password: secret }) : {}),
@@ -85,6 +94,7 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
         </header>
 
         <div className="form-grid">
+          <div className="form-section-title form-wide">基本信息</div>
           <label className={`form-field ${fieldErrors.name ? 'invalid' : ''}`}>
             <span className="connect-label">名称</span>
             <input className="field" placeholder="例如 生产宿主机 / mgmtnode-196" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
@@ -110,7 +120,7 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
             <input
               className="field"
               list="ssh-folder-list"
-              placeholder={folders.length ? '选择已有文件夹，或输入新名称' : '例如 生产 / 数据库'}
+              placeholder={folders.length ? '选择已有文件夹，或输入新路径，例如 生产/数据库' : '例如 生产/数据库'}
               value={group}
               onChange={(e) => setGroup(e.target.value)}
             />
@@ -120,6 +130,40 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
               ))}
             </datalist>
           </label>
+          <div className="form-section-title form-wide">资产信息</div>
+          <div className="form-field form-wide">
+            <span className="connect-label">资产图标</span>
+            <div className="asset-icon-picker">
+              {ASSET_ICON_OPTIONS.map((option) => (
+                <button
+                  type="button"
+                  key={option.key}
+                  className={`asset-icon-option ${icon === option.key ? 'active' : ''}`}
+                  onClick={() => setIcon(option.key)}
+                  title={option.label}
+                >
+                  <AssetIcon kind={option.key} size={18} />
+                  <span>{option.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="form-field">
+            <span className="connect-label">标签（逗号分隔）</span>
+            <input className="field" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="生产, 数据库, 核心" />
+          </label>
+          <label className="form-field">
+            <span className="connect-label">收藏</span>
+            <span className="ssh-save-check">
+              <input type="checkbox" checked={favorite} onChange={(e) => setFavorite(e.target.checked)} />
+              置顶到收藏
+            </span>
+          </label>
+          <label className="form-field form-wide">
+            <span className="connect-label">备注</span>
+            <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="负责人、用途、注意事项…" />
+          </label>
+          <div className="form-section-title form-wide">认证与凭据</div>
           <label className="form-field">
             <span className="connect-label">认证方式</span>
             <select className="field" value={auth} onChange={(e) => setAuth(e.target.value as 'password' | 'key')}>
@@ -178,7 +222,7 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
         {error && <div className="error-text ssh-form-error">{error}</div>}
 
         <footer className="modal-footer">
-          <span className="muted">密码和私钥口令不会保存到磁盘</span>
+          <span className="muted">未勾选保存时，密码和私钥口令不会写入磁盘</span>
           <div className="spacer" />
           <button className="btn" onClick={onClose}>取消</button>
           <button className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button>

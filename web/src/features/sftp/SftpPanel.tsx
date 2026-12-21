@@ -1,4 +1,4 @@
-// SFTP 双栏文件传输面板（参考 Xftp）：本地/远程双窗格，支持多选、队列、递归目录传输和拖拽。
+// SFTP 双栏文件传输面板：本地/远程双窗格，支持多选、队列、递归目录传输和拖拽。
 import {
   useCallback,
   useEffect,
@@ -10,6 +10,14 @@ import {
 } from 'react';
 import { api, type LocalEntry, type LocalRoot } from '../../api';
 import { promptText } from '../../PromptDialog';
+import {
+  addTransferTask,
+  clearFinishedTransferTasks,
+  registerTransferCancel,
+  updateTransferTask,
+  useTransferTasks,
+  type TransferTask,
+} from './transferQueue';
 import {
   sftpColSizesStore,
   sftpParallelStore,
@@ -32,16 +40,6 @@ interface Props {
   request: (type: string, payload?: Record<string, any>) => Promise<any>;
   sessionName?: string;
   sessionLabel?: string;
-}
-
-interface TransferTask {
-  id: string;
-  name: string;
-  direction: 'upload' | 'download';
-  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
-  detail?: string;
-  loaded?: number;
-  total?: number;
 }
 
 const MAX_EDIT = 512 * 1024;
@@ -69,6 +67,14 @@ function fmtSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function fmtEta(seconds?: number): string {
+  if (!Number.isFinite(seconds) || !seconds || seconds <= 0) return '';
+  const total = Math.round(seconds);
+  if (total >= 3600) return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+  if (total >= 60) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${total}s`;
 }
 
 function fmtTimeMs(ms: number): string {
@@ -113,7 +119,7 @@ export function SftpPanel({ ready, request, sessionName, sessionLabel }: Props) 
   const [remoteLoading, setRemoteLoading] = useState(false);
 
   const [busy, setBusy] = useState(false);
-  const [tasks, setTasks] = useState<TransferTask[]>([]);
+  const tasks = useTransferTasks();
   const [compareMode, setCompareMode] = useState(false);
   const [treeOpen, setTreeOpen] = useState(true);
   const [remoteBookmarks, setRemoteBookmarks] = useState<string[]>(() => sftpRemoteBookmarksStore.read());
@@ -125,39 +131,15 @@ export function SftpPanel({ ready, request, sessionName, sessionLabel }: Props) 
   const taskSeqRef = useRef(0);
   const cancelledTaskIdsRef = useRef<Set<string>>(new Set());
   const tasksRef = useRef<TransferTask[]>([]);
+  const cancelTaskRef = useRef<(taskId: string) => Promise<void>>(async () => {});
   tasksRef.current = tasks;
 
-  const addTask = (task: TransferTask) =>
-    setTasks((prev) => {
-      const next = [...prev, task];
-      if (next.length <= 200) return next;
-      const completed = next.findIndex((item) => item.status === 'done' || item.status === 'error' || item.status === 'cancelled');
-      if (completed >= 0) next.splice(completed, 1);
-      return next;
-    });
-  const updateTask = (id: string, patch: Partial<TransferTask>) =>
-    setTasks((prev) => prev.map((task) => (task.id === id ? { ...task, ...patch } : task)));
+  const addTask = (task: TransferTask) => {
+    addTransferTask(task);
+    registerTransferCancel(task.id, () => cancelTaskRef.current(task.id));
+  };
+  const updateTask = (id: string, patch: Partial<TransferTask>) => updateTransferTask(id, patch);
   const nextTaskId = (direction: TransferTask['direction']) => `${direction}-${Date.now()}-${taskSeqRef.current++}`;
-
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ transferId?: string; loaded?: number; total?: number }>).detail;
-      if (!detail?.transferId) return;
-      setTasks((prev) =>
-        prev.map((task) =>
-          task.id === detail.transferId
-            ? {
-                ...task,
-                loaded: typeof detail.loaded === 'number' ? detail.loaded : task.loaded,
-                total: typeof detail.total === 'number' ? detail.total : task.total,
-              }
-            : task,
-        ),
-      );
-    };
-    window.addEventListener('k8s-sftp-progress', handler);
-    return () => window.removeEventListener('k8s-sftp-progress', handler);
-  }, []);
 
   useEffect(() => {
     sftpRemoteBookmarksStore.write(remoteBookmarks);
@@ -515,6 +497,7 @@ export function SftpPanel({ ready, request, sessionName, sessionLabel }: Props) 
       /* ignore */
     }
   };
+  cancelTaskRef.current = cancelTask;
 
   const cancelAllTransfers = async () => {
     const active = tasksRef.current.filter((task) => task.status === 'queued' || task.status === 'running');
@@ -1141,7 +1124,7 @@ export function SftpPanel({ ready, request, sessionName, sessionLabel }: Props) 
               <button
                 className="btn tiny ghost"
                 disabled={tasks.some((task) => task.status === 'queued' || task.status === 'running')}
-                onClick={() => setTasks([])}
+                onClick={() => clearFinishedTransferTasks()}
               >
                 清空
               </button>
@@ -1165,6 +1148,12 @@ export function SftpPanel({ ready, request, sessionName, sessionLabel }: Props) 
                         ? '已取消'
                         : '失败'}
                 </span>
+                {task.status === 'running' && (task.speed || task.eta) && (
+                  <span className="xftp-task-speed">
+                    {task.speed ? `${fmtSize(task.speed)}/s` : ''}
+                    {task.eta ? ` · ${fmtEta(task.eta)}` : ''}
+                  </span>
+                )}
                 {(task.status === 'running' || task.status === 'queued') && (
                   <button className="xftp-task-cancel" title="取消此文件" aria-label="取消此文件" onClick={() => void cancelTask(task.id)}>
                     ×

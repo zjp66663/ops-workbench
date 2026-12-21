@@ -1,43 +1,43 @@
 // 本机终端：通过本地 WebSocket 连接 node-pty 驱动的 PowerShell/bash，提供真正 PTY 交互。
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../../api';
+import { fallbackTerminalAppearance, resolveTerminalTheme } from './appearance';
+import type { TerminalAppearance } from '../../settings';
+import { matchCommandHistory, TerminalCommandCapture, useCommandHistory } from './commandHistory';
+import { TerminalHistoryPopup } from './TerminalHistoryPopup';
 
 interface Props {
   visible?: boolean;
   fullscreen?: boolean;
   theme?: 'dark' | 'light';
   fontSize?: number;
+  appearance?: TerminalAppearance;
   onToggleFullscreen?: () => void;
   onClose: () => void;
 }
 
-const LOCAL_THEME_DARK = {
-  background: '#0b0c0e',
-  foreground: '#eceae5',
-  cursor: '#d9b36c',
-  selectionBackground: 'rgba(217, 179, 108, 0.25)',
-};
-const LOCAL_THEME_LIGHT = {
-  background: '#f4f2ee',
-  foreground: '#1b1a18',
-  cursor: '#8c6a2e',
-  selectionBackground: 'rgba(140, 106, 46, 0.22)',
-};
-
 type Status = 'connecting' | 'ready' | 'closed' | 'error';
 
-export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dark', fontSize = 13, onToggleFullscreen, onClose }: Props) {
+export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dark', fontSize = 13, appearance: appearanceProp, onToggleFullscreen, onClose }: Props) {
+  const appearance = appearanceProp ?? fallbackTerminalAppearance(fontSize);
   const [status, setStatus] = useState<Status>('connecting');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [terminalInput, setTerminalInput] = useState('');
   const hostElRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const readyRef = useRef(false);
+  const captureRef = useRef(new TerminalCommandCapture());
+  const { history: commandHistory, record: recordCommand } = useCommandHistory('local');
+  const suggestions = useMemo(() => matchCommandHistory(commandHistory, terminalInput), [commandHistory, terminalInput]);
+  const suggestionsRef = useRef<string[]>([]);
+  suggestionsRef.current = suggestions;
+  const acceptHistoryRef = useRef<(command: string) => void>(() => {});
 
   const sendResize = () => {
     const term = termRef.current;
@@ -53,16 +53,32 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
     }
   };
 
+  const acceptHistoryCommand = (command: string) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !readyRef.current) return;
+    const pending = captureRef.current.value;
+    ws.send(JSON.stringify({ type: 'input', data: `${'\x7f'.repeat(Array.from(pending).length)}${command}` }));
+    captureRef.current.value = command;
+    setTerminalInput(command);
+    termRef.current?.focus();
+  };
+  acceptHistoryRef.current = acceptHistoryCommand;
+
   // 挂载 xterm
   useEffect(() => {
     const el = hostElRef.current;
     if (!el) return;
+    captureRef.current.clear();
+    setTerminalInput('');
     const term = new Terminal({
-      fontSize,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      cursorBlink: true,
-      theme: theme === 'light' ? LOCAL_THEME_LIGHT : LOCAL_THEME_DARK,
-      scrollback: 5000,
+      fontSize: appearance.fontSize,
+      fontFamily: appearance.fontFamily,
+      lineHeight: appearance.lineHeight,
+      letterSpacing: appearance.letterSpacing,
+      cursorStyle: appearance.cursorStyle,
+      cursorBlink: appearance.cursorBlink,
+      theme: resolveTerminalTheme(appearance.theme, theme),
+      scrollback: appearance.scrollback,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -75,6 +91,16 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
     termRef.current = term;
     fitRef.current = fit;
     const sub = term.onData((data) => {
+      if (data === '\t' && suggestionsRef.current.length) {
+        const choice = suggestionsRef.current[0];
+        if (choice) {
+          acceptHistoryRef.current(choice);
+          return;
+        }
+      }
+      const completed = captureRef.current.consume(data);
+      for (const command of completed) recordCommand(command);
+      setTerminalInput(captureRef.current.value);
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && readyRef.current) {
         ws.send(JSON.stringify({ type: 'input', data }));
@@ -166,20 +192,34 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
   }, [attempt]);
 
   useEffect(() => {
-    if (termRef.current) termRef.current.options.theme = theme === 'light' ? LOCAL_THEME_LIGHT : LOCAL_THEME_DARK;
-  }, [theme]);
+    if (termRef.current) termRef.current.options.theme = resolveTerminalTheme(appearance.theme, theme);
+  }, [appearance.theme, theme]);
 
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    term.options.fontSize = fontSize;
+    term.options.fontSize = appearance.fontSize;
+    term.options.fontFamily = appearance.fontFamily;
+    term.options.lineHeight = appearance.lineHeight;
+    term.options.letterSpacing = appearance.letterSpacing;
+    term.options.cursorStyle = appearance.cursorStyle;
+    term.options.cursorBlink = appearance.cursorBlink;
+    term.options.scrollback = appearance.scrollback;
     try {
       fitRef.current?.fit();
     } catch {
       /* ignore */
     }
     sendResize();
-  }, [fontSize]);
+  }, [
+    appearance.fontSize,
+    appearance.fontFamily,
+    appearance.lineHeight,
+    appearance.letterSpacing,
+    appearance.cursorStyle,
+    appearance.cursorBlink,
+    appearance.scrollback,
+  ]);
 
   useEffect(() => {
     if (!visible) return;
@@ -266,6 +306,7 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
       <div className="ssh-body">
         <div className="ssh-term-host" ref={hostElRef} />
       </div>
+      <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} bottom={14} />
     </div>
   );
 }

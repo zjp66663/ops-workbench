@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api, type SshHost } from './api';
-import { SftpPanel } from './features/sftp/SftpPanel';
-import { AiPanel } from './AiPanel';
 import { QuickCommands } from './QuickCommands';
 import { ServerDetailPanel, ServerSidePanel, useServerMetrics } from './ServerInfoPanel';
 import { copyText } from './clipboard';
+import { fallbackTerminalAppearance, resolveTerminalTheme } from './features/terminal/appearance';
+import type { TerminalAppearance } from './settings';
+import { matchCommandHistory, TerminalCommandCapture, useCommandHistory } from './features/terminal/commandHistory';
+import { TerminalHistoryPopup } from './features/terminal/TerminalHistoryPopup';
+
+const SftpPanel = lazy(() => import('./features/sftp/SftpPanel').then((module) => ({ default: module.SftpPanel })));
+const AiPanel = lazy(() => import('./AiPanel').then((module) => ({ default: module.AiPanel })));
 
 interface Props {
   host: SshHost;
@@ -17,7 +22,9 @@ interface Props {
   visible?: boolean;
   theme?: 'dark' | 'light';
   fontSize?: number;
+  appearance?: TerminalAppearance;
   onOpenNewTab?: () => void;
+  onOpenAppearance?: () => void;
   syncInput?: boolean;
   syncId?: string;
   onSplit?: (direction: 'vertical' | 'horizontal') => void;
@@ -61,35 +68,6 @@ async function readClipboardText(): Promise<string> {
   }
 }
 
-const TERM_THEME_DARK = {
-  background: '#0b0c0e',
-  foreground: '#eceae5',
-  cursor: '#d9b36c',
-  selectionBackground: 'rgba(217, 179, 108, 0.25)',
-};
-const TERM_THEME_LIGHT = {
-  background: '#f4f2ee',
-  foreground: '#1b1a18',
-  cursor: '#8c6a2e',
-  selectionBackground: 'rgba(140, 106, 46, 0.22)',
-  black: '#1b1a18',
-  red: '#a3463c',
-  green: '#3f7a52',
-  yellow: '#8f6d1e',
-  blue: '#4c5e86',
-  magenta: '#7a4a7a',
-  cyan: '#3a6b75',
-  white: '#77736b',
-  brightBlack: '#77736b',
-  brightRed: '#c05a4e',
-  brightGreen: '#4b9463',
-  brightYellow: '#a9842d',
-  brightBlue: '#5c73a3',
-  brightMagenta: '#925a92',
-  brightCyan: '#48848f',
-  brightWhite: '#a6a199',
-};
-
 export function SshTerminal({
   host,
   onClose,
@@ -98,12 +76,15 @@ export function SshTerminal({
   visible = true,
   theme = 'dark',
   fontSize = 13,
+  appearance: appearanceProp,
   onOpenNewTab,
+  onOpenAppearance,
   syncInput = false,
   syncId,
   onSplit,
   onUnsplit,
 }: Props) {
+  const appearance = appearanceProp ?? fallbackTerminalAppearance(fontSize);
   const [phase, setPhase] = useState<Phase>('connecting');
   const [error, setError] = useState('');
   const [password, setPassword] = useState('');
@@ -122,11 +103,18 @@ export function SshTerminal({
   const [termMenu, setTermMenu] = useState<TermMenuState | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdValue, setCmdValue] = useState('');
+  const [terminalInput, setTerminalInput] = useState('');
   const syncInputRef = useRef(false);
   syncInputRef.current = syncInput;
   const cmdInputRef = useRef<HTMLInputElement>(null);
-  const cmdHistoryRef = useRef<string[]>([]);
   const cmdHistoryIndexRef = useRef(-1);
+  const { history: cmdHistory, record: recordCommand } = useCommandHistory(`ssh:${host.id}`);
+  const captureRef = useRef(new TerminalCommandCapture());
+  const suggestions = useMemo(() => matchCommandHistory(cmdHistory, terminalInput), [cmdHistory, terminalInput]);
+  const cmdSuggestions = useMemo(() => matchCommandHistory(cmdHistory, cmdValue), [cmdHistory, cmdValue]);
+  const suggestionsRef = useRef<string[]>([]);
+  suggestionsRef.current = suggestions;
+  const acceptHistoryRef = useRef<(command: string) => void>(() => {});
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -145,6 +133,8 @@ export function SshTerminal({
     setPhase('connecting');
     setError('');
     setSftpReady(false);
+    captureRef.current.clear();
+    setTerminalInput('');
     transcriptRef.current = '';
     pendingRef.current = [];
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -342,11 +332,14 @@ export function SshTerminal({
     const el = hostElRef.current;
     if (!el) return;
     const term = new Terminal({
-      fontSize,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      cursorBlink: true,
-      theme: theme === 'light' ? TERM_THEME_LIGHT : TERM_THEME_DARK,
-      scrollback: 5000,
+      fontSize: appearance.fontSize,
+      fontFamily: appearance.fontFamily,
+      lineHeight: appearance.lineHeight,
+      letterSpacing: appearance.letterSpacing,
+      cursorStyle: appearance.cursorStyle,
+      cursorBlink: appearance.cursorBlink,
+      theme: resolveTerminalTheme(appearance.theme, theme),
+      scrollback: appearance.scrollback,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -384,6 +377,16 @@ export function SshTerminal({
     for (const chunk of pendingRef.current) term.write(chunk);
     pendingRef.current = [];
     const sub = term.onData((data) => {
+      if (data === '\t' && suggestionsRef.current.length) {
+        const choice = suggestionsRef.current[0];
+        if (choice) {
+          acceptHistoryRef.current(choice);
+          return;
+        }
+      }
+      const completed = captureRef.current.consume(data);
+      for (const command of completed) recordCommand(command);
+      setTerminalInput(captureRef.current.value);
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
       if (syncInputRef.current && syncId) {
@@ -411,19 +414,33 @@ export function SshTerminal({
   }, [phase, host.username, host.host, host.port]);
 
   useEffect(() => {
-    if (termRef.current) termRef.current.options.theme = theme === 'light' ? TERM_THEME_LIGHT : TERM_THEME_DARK;
-  }, [theme]);
+    if (termRef.current) termRef.current.options.theme = resolveTerminalTheme(appearance.theme, theme);
+  }, [appearance.theme, theme]);
 
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    term.options.fontSize = fontSize;
+    term.options.fontSize = appearance.fontSize;
+    term.options.fontFamily = appearance.fontFamily;
+    term.options.lineHeight = appearance.lineHeight;
+    term.options.letterSpacing = appearance.letterSpacing;
+    term.options.cursorStyle = appearance.cursorStyle;
+    term.options.cursorBlink = appearance.cursorBlink;
+    term.options.scrollback = appearance.scrollback;
     try {
       fitRef.current?.fit();
     } catch {
       /* ignore */
     }
-  }, [fontSize]);
+  }, [
+    appearance.fontSize,
+    appearance.fontFamily,
+    appearance.lineHeight,
+    appearance.letterSpacing,
+    appearance.cursorStyle,
+    appearance.cursorBlink,
+    appearance.scrollback,
+  ]);
 
   useEffect(() => {
     if (!syncInput || !syncId) return;
@@ -507,6 +524,9 @@ export function SshTerminal({
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'input', data: command.endsWith('\n') ? command : `${command}\n` }));
     }
+    recordCommand(command);
+    captureRef.current.clear();
+    setTerminalInput('');
   };
 
   const sendCommandBar = () => {
@@ -519,25 +539,41 @@ export function SshTerminal({
     if (syncInputRef.current && syncId) {
       window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
     }
-    cmdHistoryRef.current = [...cmdHistoryRef.current.slice(-99), command];
+    recordCommand(command);
+    captureRef.current.clear();
+    setTerminalInput('');
     cmdHistoryIndexRef.current = -1;
     setCmdValue('');
     termRef.current?.focus();
   };
 
   const browseCommandHistory = (direction: -1 | 1) => {
-    const history = cmdHistoryRef.current;
-    if (!history.length) return;
+    if (!cmdHistory.length) return;
     let index = cmdHistoryIndexRef.current;
     if (direction === -1) {
-      index = index < 0 ? history.length - 1 : Math.max(0, index - 1);
+      index = index < 0 ? cmdHistory.length - 1 : Math.max(0, index - 1);
     } else {
       if (index < 0) return;
-      index = Math.min(history.length - 1, index + 1);
+      index = Math.min(cmdHistory.length - 1, index + 1);
     }
     cmdHistoryIndexRef.current = index;
-    setCmdValue(history[index]);
+    setCmdValue(cmdHistory[index]);
   };
+
+  const acceptHistoryCommand = (command: string) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const pending = captureRef.current.value;
+    const data = `${'\x7f'.repeat(Array.from(pending).length)}${command}`;
+    ws.send(JSON.stringify({ type: 'input', data }));
+    if (syncInputRef.current && syncId) {
+      window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
+    }
+    captureRef.current.value = command;
+    setTerminalInput(command);
+    termRef.current?.focus();
+  };
+  acceptHistoryRef.current = acceptHistoryCommand;
 
   const startDockResize = (e: { clientX: number; preventDefault: () => void }) => {
     e.preventDefault();
@@ -651,6 +687,17 @@ export function SshTerminal({
                       {fullscreen ? '退出全屏' : '全屏'}
                     </button>
                   )}
+                  {onOpenAppearance && (
+                    <button
+                      className="quick-item"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onOpenAppearance();
+                      }}
+                    >
+                      终端外观
+                    </button>
+                  )}
                   <button
                     className="quick-item danger-text"
                     onClick={() => {
@@ -663,7 +710,15 @@ export function SshTerminal({
                 </div>
               )}
             </div>
-            <div className="ssh-head-pop">{quickOpen && <QuickCommands onRun={sendTerminalInput} onClose={() => setQuickOpen(false)} />}</div>
+            <div className="ssh-head-pop">
+              {quickOpen && (
+                <QuickCommands
+                  onRun={sendTerminalInput}
+                  onClose={() => setQuickOpen(false)}
+                  context={{ host: host.host, username: host.username, port: host.port, folder: host.group }}
+                />
+              )}
+            </div>
           </div>
         </header>
 
@@ -718,12 +773,14 @@ export function SshTerminal({
             <div className="ssh-term-host" ref={hostElRef} style={sftpOpen ? { display: 'none' } : undefined} />
             {sftpOpen ? (
               <div className="sftp-workspace">
-                <SftpPanel
-                  ready={sftpReady}
-                  request={sftpRequest}
-                  sessionName={host.name}
-                  sessionLabel={`${host.username}@${host.host}:${host.port}`}
-                />
+                <Suspense fallback={<div className="kvm-loading">正在加载 SFTP…</div>}>
+                  <SftpPanel
+                    ready={sftpReady}
+                    request={sftpRequest}
+                    sessionName={host.name}
+                    sessionLabel={`${host.username}@${host.host}:${host.port}`}
+                  />
+                </Suspense>
               </div>
             ) : (
               dockTab && (
@@ -735,12 +792,14 @@ export function SshTerminal({
                   />
                   <div className="ssh-dock" style={{ width: dockWidth }}>
                     {dockTab === 'ai' && (
-                      <AiPanel
-                        getContext={aiContext}
-                        execCommand={execAiCommand}
-                        hostName={host.name}
-                        username={host.username}
-                      />
+                      <Suspense fallback={<div className="kvm-loading">正在加载 AI 助手…</div>}>
+                        <AiPanel
+                          getContext={aiContext}
+                          execCommand={execAiCommand}
+                          hostName={host.name}
+                          username={host.username}
+                        />
+                      </Suspense>
                     )}
                   </div>
                 </>
@@ -755,9 +814,28 @@ export function SshTerminal({
         ) : null}
 
         {cmdOpen && (
-          <div className="ssh-cmd-bar">
-            <span className="ssh-cmd-prefix">$</span>
-            <input
+          <div className="ssh-cmd-wrap">
+            {cmdValue.trim() && cmdSuggestions.length > 0 && (
+              <div className="ssh-cmd-suggestions" role="listbox" aria-label="历史命令建议">
+                {cmdSuggestions.map((command, index) => (
+                  <button
+                    key={command}
+                    className="ssh-cmd-suggestion"
+                    onClick={() => {
+                      setCmdValue(command);
+                      cmdHistoryIndexRef.current = -1;
+                      cmdInputRef.current?.focus();
+                    }}
+                  >
+                    <span>{command}</span>
+                    {index === 0 && <kbd>Tab</kbd>}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="ssh-cmd-bar">
+              <span className="ssh-cmd-prefix">$</span>
+              <input
               ref={cmdInputRef}
               className="ssh-cmd-input"
               value={cmdValue}
@@ -773,6 +851,10 @@ export function SshTerminal({
                   event.preventDefault();
                   setCmdOpen(false);
                   termRef.current?.focus();
+                } else if (event.key === 'Tab' && cmdSuggestions.length) {
+                  event.preventDefault();
+                  setCmdValue(cmdSuggestions[0]);
+                  cmdHistoryIndexRef.current = -1;
                 } else if (event.key === 'ArrowUp') {
                   event.preventDefault();
                   browseCommandHistory(-1);
@@ -785,21 +867,26 @@ export function SshTerminal({
               disabled={phase !== 'connected'}
               spellCheck={false}
               autoComplete="off"
-            />
-            <button className="btn tiny primary" disabled={phase !== 'connected'} onClick={sendCommandBar}>
+              />
+              <button className="btn tiny primary" disabled={phase !== 'connected'} onClick={sendCommandBar}>
               发送
-            </button>
-            <button
+              </button>
+              <button
               className="btn tiny ghost"
               title="关闭命令输入"
               onClick={() => {
                 setCmdOpen(false);
                 termRef.current?.focus();
               }}
-            >
-              ×
-            </button>
+              >
+               ×
+              </button>
+            </div>
           </div>
+        )}
+
+        {!cmdOpen && !sftpOpen && (
+          <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} bottom={14} />
         )}
 
         {termMenu && (

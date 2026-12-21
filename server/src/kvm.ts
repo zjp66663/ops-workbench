@@ -171,6 +171,40 @@ export async function setKvmAutostart(hostId: string, name: string, autostart: b
   return autostart ? '已开启开机自启' : '已关闭开机自启';
 }
 
+function validateSnapshotName(value: string): string {
+  const snapshot = String(value ?? '').trim();
+  if (!snapshot) throw new Error('请输入快照名称。');
+  if (snapshot.length > 128 || /[\r\n]/.test(snapshot)) throw new Error('快照名称不合法。');
+  return snapshot;
+}
+
+export async function runKvmSnapshotAction(
+  hostId: string,
+  name: string,
+  action: 'create' | 'revert' | 'delete',
+  snapshot: string,
+  description = '',
+): Promise<string> {
+  if (!name.trim()) throw new Error('虚拟机名称不能为空。');
+  const snapshotName = validateSnapshotName(snapshot);
+  let command = '';
+  if (action === 'create') {
+    const desc = String(description ?? '').trim().slice(0, 300);
+    command = `${VIRSH} snapshot-create-as ${shellQuote(name)} ${shellQuote(snapshotName)}${desc ? ` ${shellQuote(desc)}` : ''} 2>&1`;
+  } else if (action === 'revert') {
+    command = `${VIRSH} snapshot-revert ${shellQuote(name)} ${shellQuote(snapshotName)} 2>&1`;
+  } else if (action === 'delete') {
+    command = `${VIRSH} snapshot-delete ${shellQuote(name)} ${shellQuote(snapshotName)} 2>&1`;
+  } else {
+    throw new Error(`不支持的快照操作：${action}`);
+  }
+  const result = await execSshHostCommand(hostId, command, 120_000);
+  if (result.code !== 0) throw new Error(commandError(result.stdout, result.stderr));
+  if (action === 'create') return `已创建快照「${snapshotName}」`;
+  if (action === 'revert') return `已恢复到快照「${snapshotName}」`;
+  return `已删除快照「${snapshotName}」`;
+}
+
 export async function getKvmVncPort(hostId: string, name: string): Promise<{ display: number; port: number }> {
   if (!name.trim()) throw new Error('虚拟机名称不能为空。');
   const result = await execSshHostCommand(

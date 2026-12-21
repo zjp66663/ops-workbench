@@ -2,6 +2,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type KvmConvertJob, type KvmVm, type KvmVmDetail, type SshHost } from '../../api';
 import { copyText } from '../../clipboard';
 import { Icon } from '../../icons';
+import { PageHeader } from '../../components/PageHeader';
+import { usageTone } from '../../usage';
 
 const VncPanel = lazy(() => import('../terminal/VncPanel').then((module) => ({ default: module.VncPanel })));
 
@@ -156,6 +158,14 @@ function parseDomainXml(xml: string): DomainInfo {
   }
 }
 
+function clampMenuPosition(x: number, y: number, width = 240, height = 420) {
+  const margin = 8;
+  return {
+    x: Math.max(margin, Math.min(x, window.innerWidth - width - margin)),
+    y: Math.max(margin, Math.min(y, window.innerHeight - height - margin)),
+  };
+}
+
 export function KvmManager({ hosts, onAddHost, onToast }: Props) {
   const [hostId, setHostId] = useState(() => localStorage.getItem(HOST_KEY) ?? '');
   const [vms, setVms] = useState<KvmVm[]>([]);
@@ -175,6 +185,11 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
   const [editMemoryGib, setEditMemoryGib] = useState('');
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState('');
+  const [snapshotName, setSnapshotName] = useState('');
+  const [snapshotDescription, setSnapshotDescription] = useState('');
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [snapshotError, setSnapshotError] = useState('');
+  const [vmMenu, setVmMenu] = useState<{ x: number; y: number; vm: KvmVm } | null>(null);
   const [convertOpen, setConvertOpen] = useState(false);
   const [convertSourceType, setConvertSourceType] = useState<'vm' | 'local'>('local');
   const [convertVmDisk, setConvertVmDisk] = useState<DomainDisk | null>(null);
@@ -284,10 +299,21 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
     setConvertSourcePath('');
     setConvertJob(null);
     setConvertError('');
+    setSnapshotName('');
+    setSnapshotDescription('');
+    setSnapshotError('');
+    setSnapshotBusy(false);
     if (effectiveHostId && selectedName) void openDetail(selectedName, effectiveHostId);
     // openDetail 只在选择变化时触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveHostId, selectedName]);
+
+  useEffect(() => {
+    if (!vmMenu) return;
+    const dismiss = () => setVmMenu(null);
+    window.addEventListener('mousedown', dismiss);
+    return () => window.removeEventListener('mousedown', dismiss);
+  }, [vmMenu]);
 
   const domainInfo = useMemo(() => parseDomainXml(detail?.xml ?? ''), [detail?.xml]);
 
@@ -328,15 +354,67 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
     }
   };
 
-  const openEdit = () => {
+  const runSnapshotAction = async (action: 'create' | 'revert' | 'delete', snapshot = '') => {
     if (!selectedVm) return;
-    const currentVcpus = domainInfo.vcpusCurrent || selectedVm.vcpus;
-    const currentMemoryKb = domainInfo.memoryKb || selectedVm.usedMemoryKb || selectedVm.maxMemoryKb;
+    const target = action === 'create' ? snapshotName.trim() : snapshot;
+    if (!target) {
+      setSnapshotError('请输入快照名称。');
+      return;
+    }
+    if (action === 'revert' && !window.confirm(`确认把虚拟机「${selectedVm.name}」恢复到快照「${target}」？\n当前未保存的磁盘状态可能丢失。`)) return;
+    if (action === 'delete' && !window.confirm(`确认删除虚拟机「${selectedVm.name}」的快照「${target}」？`)) return;
+    setSnapshotBusy(true);
+    setSnapshotError('');
+    try {
+      const result = await api.kvmSnapshot({
+        hostId: effectiveHostId,
+        name: selectedVm.name,
+        action,
+        snapshot: target,
+        description: action === 'create' ? snapshotDescription.trim() : undefined,
+      });
+      onToast('ok', result.message);
+      if (action === 'create') {
+        setSnapshotName('');
+        setSnapshotDescription('');
+      }
+      await load(effectiveHostId);
+      await openDetail(selectedVm.name, effectiveHostId);
+    } catch (err: any) {
+      const message = err?.message ?? String(err);
+      setSnapshotError(message);
+      onToast('err', message);
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const openEdit = async (targetVm: KvmVm | null = selectedVm) => {
+    if (!targetVm) return;
+    let targetDetail = targetVm.name === selectedVm?.name ? detail : null;
+    if (!targetDetail) {
+      try {
+        targetDetail = await api.kvmVm(effectiveHostId, targetVm.name);
+        setDetail(targetDetail);
+        setSelectedName(targetVm.name);
+      } catch (err: any) {
+        onToast('err', err?.message ?? String(err));
+        return;
+      }
+    }
+    const info = parseDomainXml(targetDetail.xml ?? '');
+    const currentVcpus = info.vcpusCurrent || targetVm.vcpus;
+    const currentMemoryKb = info.memoryKb || targetVm.usedMemoryKb || targetVm.maxMemoryKb;
     setEditVcpus(String(currentVcpus));
     setEditMemoryGib(currentMemoryKb ? String(Number((currentMemoryKb / 1024 / 1024).toFixed(2))) : '');
     setEditError('');
     setEditOpen(true);
-    if (!detail) void openDetail(selectedVm.name);
+  };
+
+  const openConsoleFor = async (vm: KvmVm) => {
+    setSelectedName(vm.name);
+    await openDetail(vm.name, effectiveHostId);
+    setConsoleVm(vm);
   };
 
   const saveEdit = async () => {
@@ -508,14 +586,15 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
 
   return (
     <div className="kvm-wrap">
-      <header className="kvm-head">
-        <div>
-          <div className="eyebrow">VIRTUALIZATION / KVM</div>
-          <h1>虚拟化资源</h1>
-          <div className="muted kvm-subtitle">
+      <PageHeader
+        eyebrow="VIRTUALIZATION / KVM"
+        title="虚拟化资源"
+        description={
+          <span className="kvm-subtitle">
             {selectedHost ? `${selectedHost.username}@${selectedHost.host}:${selectedHost.port} · qemu:///system` : '选择一个已保存的 SSH 主机'}
-          </div>
-        </div>
+          </span>
+        }
+        actions={
         <div className="kvm-head-actions">
           <select
             className="field kvm-host-select"
@@ -539,7 +618,8 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
             <Icon name="plus" size={14} /> 添加 SSH 主机
           </button>
         </div>
-      </header>
+        }
+      />
 
       {!hasHosts ? (
         <div className="kvm-empty">
@@ -593,9 +673,14 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
                 {filtered.map((vm) => (
                   <button
                     key={vm.uuid || vm.name}
-                    className={`kvm-tree-item ${selectedName === vm.name ? 'active' : ''}`}
-                    onClick={() => setSelectedName(vm.name)}
-                    title={vm.displayName ? `${vm.displayName}\n${vm.name}` : vm.name}
+                      className={`kvm-tree-item ${selectedName === vm.name ? 'active' : ''}`}
+                      onClick={() => setSelectedName(vm.name)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setVmMenu({ ...clampMenuPosition(event.clientX, event.clientY), vm });
+                      }}
+                      title={vm.displayName ? `${vm.displayName}\n${vm.name}` : vm.name}
                   >
                     <span className={`kvm-sphere ${stateClass(vm.state)}`} />
                     <span className="kvm-tree-text">
@@ -633,7 +718,7 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
                         className="btn tiny"
                         disabled={!detail || detailLoading}
                         title={!detail || detailLoading ? '等待虚拟机详情加载完成' : '修改 vCPU / 内存等配置'}
-                        onClick={openEdit}
+                        onClick={() => void openEdit()}
                       >
                         修改
                       </button>
@@ -641,7 +726,7 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
                         className="btn tiny primary"
                         disabled={selectedVm.state !== 'running'}
                         title={selectedVm.state === 'running' ? '打开 VNC 控制台' : '虚拟机未运行'}
-                        onClick={() => setConsoleVm(selectedVm)}
+                        onClick={() => void openConsoleFor(selectedVm)}
                       >
                         控制台
                       </button>
@@ -697,7 +782,9 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
                             <div className="kvm-metric-card">
                               <div className="kvm-metric-label">内存</div>
                               <div className="kvm-metric-value">{formatMemory(selectedVm.maxMemoryKb)}</div>
-                              <div className="kvm-metric-track"><span style={{ width: `${selectedVm.maxMemoryKb ? Math.min(100, Math.round((selectedVm.usedMemoryKb / selectedVm.maxMemoryKb) * 100)) : 0}%` }} /></div>
+                              <div className={`kvm-metric-track tone-${usageTone(selectedVm.maxMemoryKb ? Math.min(100, Math.round((selectedVm.usedMemoryKb / selectedVm.maxMemoryKb) * 100)) : 0)}`}>
+                                <span style={{ width: `${selectedVm.maxMemoryKb ? Math.min(100, Math.round((selectedVm.usedMemoryKb / selectedVm.maxMemoryKb) * 100)) : 0}%` }} />
+                              </div>
                               <div className="kvm-metric-note">已用 {formatMemory(selectedVm.usedMemoryKb)}</div>
                             </div>
                             <div className="kvm-metric-card">
@@ -762,9 +849,44 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
                           <span>虚拟机快照</span>
                           <span className="muted">{detail.snapshots.length} 个</span>
                         </div>
+                        <div className="kvm-snapshot-create">
+                          <input
+                            className="field"
+                            value={snapshotName}
+                            onChange={(event) => setSnapshotName(event.target.value)}
+                            placeholder="快照名称，例如 before-upgrade"
+                            disabled={snapshotBusy}
+                          />
+                          <input
+                            className="field"
+                            value={snapshotDescription}
+                            onChange={(event) => setSnapshotDescription(event.target.value)}
+                            placeholder="描述（可选）"
+                            disabled={snapshotBusy}
+                          />
+                          <button
+                            className="btn primary"
+                            disabled={snapshotBusy || !snapshotName.trim()}
+                            onClick={() => void runSnapshotAction('create')}
+                          >
+                            {snapshotBusy ? '处理中…' : '创建快照'}
+                          </button>
+                        </div>
+                        {snapshotError && <div className="banner error-text kvm-error">{snapshotError}</div>}
                         {detail.snapshots.length ? (
-                          <div className="kvm-snapshots">
-                            {detail.snapshots.map((name) => <span className="pill" key={name}>{name}</span>)}
+                          <div className="kvm-snapshots-list">
+                            {detail.snapshots.map((name) => (
+                              <div className="kvm-snapshot-row" key={name}>
+                                <div className="kvm-snapshot-info">
+                                  <b>{name}</b>
+                                  <small>快照</small>
+                                </div>
+                                <div className="kvm-snapshot-actions">
+                                  <button className="btn tiny" disabled={snapshotBusy} onClick={() => void runSnapshotAction('revert', name)}>恢复</button>
+                                  <button className="btn tiny danger" disabled={snapshotBusy} onClick={() => void runSnapshotAction('delete', name)}>删除</button>
+                                </div>
+                              </div>
+                            ))}
                           </div>
                         ) : (
                           <div className="kvm-empty slim"><Icon name="backup" size={22} /><div className="muted">暂无快照</div></div>
@@ -1002,6 +1124,87 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
               />
             </Suspense>
           </div>
+        </div>
+      )}
+      {vmMenu && (
+        <div
+          className="new-session-menu ssh-host-menu kvm-vm-menu"
+          style={{ left: vmMenu.x, top: vmMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              const vm = vmMenu.vm;
+              setVmMenu(null);
+              void openConsoleFor(vm);
+            }}
+          >
+            <Icon name="overview" size={14} /> 打开控制台
+          </button>
+          <button
+            onClick={() => {
+              const vm = vmMenu.vm;
+              setVmMenu(null);
+              setSelectedName(vm.name);
+              setDetailTab('overview');
+            }}
+          >
+            <Icon name="overview" size={14} /> 查看详情
+          </button>
+          {vmMenu.vm.state === 'running' && (
+            <>
+              <button onClick={() => { const vm = vmMenu.vm; setVmMenu(null); void doAction(vm, 'shutdown'); }}>
+                <Icon name="power" size={14} /> 关机
+              </button>
+              <button onClick={() => { const vm = vmMenu.vm; setVmMenu(null); void doAction(vm, 'reboot'); }}>
+                <Icon name="restart" size={14} /> 重启
+              </button>
+              <button onClick={() => { const vm = vmMenu.vm; setVmMenu(null); void doAction(vm, 'suspend'); }}>
+                <Icon name="pause" size={14} /> 暂停
+              </button>
+              <button className="danger-text" onClick={() => { const vm = vmMenu.vm; setVmMenu(null); void doAction(vm, 'destroy'); }}>
+                <Icon name="power" size={14} /> 强制关机
+              </button>
+            </>
+          )}
+          {vmMenu.vm.state === 'shut off' && (
+            <button onClick={() => { const vm = vmMenu.vm; setVmMenu(null); void doAction(vm, 'start'); }}>
+              <Icon name="power" size={14} /> 启动
+            </button>
+          )}
+          {['paused', 'pmsuspended'].includes(vmMenu.vm.state) && (
+            <button onClick={() => { const vm = vmMenu.vm; setVmMenu(null); void doAction(vm, 'resume'); }}>
+              <Icon name="play" size={14} /> 恢复
+            </button>
+          )}
+          <button
+            onClick={() => {
+              const vm = vmMenu.vm;
+              setVmMenu(null);
+              void openEdit(vm);
+            }}
+          >
+            <Icon name="edit" size={14} /> 修改配置
+          </button>
+          <button
+            onClick={() => {
+              const vm = vmMenu.vm;
+              setVmMenu(null);
+              setSelectedName(vm.name);
+              setDetailTab('snapshots');
+            }}
+          >
+            <Icon name="backup" size={14} /> 快照管理
+          </button>
+          <button
+            onClick={() => {
+              const vm = vmMenu.vm;
+              setVmMenu(null);
+              void copyText(`${vm.name}\n${vm.uuid}`).then((ok) => onToast(ok ? 'ok' : 'err', ok ? '已复制虚拟机名称和 UUID' : '复制失败'));
+            }}
+          >
+            <Icon name="copy" size={14} /> 复制名称 / UUID
+          </button>
         </div>
       )}
     </div>

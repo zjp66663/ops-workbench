@@ -6,6 +6,13 @@ interface Item {
   cmd: string;
 }
 
+export interface QuickCommandContext {
+  host?: string;
+  username?: string;
+  port?: number;
+  folder?: string;
+}
+
 const BUILTIN: Item[] = [
   { name: '磁盘使用', cmd: 'df -h' },
   { name: '内存使用', cmd: 'free -m' },
@@ -19,7 +26,44 @@ const BUILTIN: Item[] = [
 
 const KEY = 'k8s-console-quick-cmds';
 
-export function QuickCommands({ onRun, onClose }: { onRun: (command: string) => void; onClose: () => void }) {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function resolveTemplate(command: string, context?: QuickCommandContext): Promise<string | null> {
+  const known: Record<string, string> = {
+    host: context?.host ?? '',
+    username: context?.username ?? '',
+    port: context?.port ? String(context.port) : '',
+    folder: context?.folder ?? '',
+  };
+  const unknown = new Set<string>();
+  let result = command.replace(/\{\{\s*([a-zA-Z_][\w-]*)\s*\}\}/g, (match, key: string) => {
+    if (Object.prototype.hasOwnProperty.call(known, key)) return known[key];
+    unknown.add(key);
+    return match;
+  });
+  for (const key of unknown) {
+    const value = await promptText({
+      title: '填写命令变量',
+      label: `请输入 {{${key}}}`,
+      placeholder: key,
+    });
+    if (value === null) return null;
+    result = result.replace(new RegExp(`\\{\\{\\s*${escapeRegExp(key)}\\s*\\}\\}`, 'g'), value);
+  }
+  return result;
+}
+
+export function QuickCommands({
+  onRun,
+  onClose,
+  context,
+}: {
+  onRun: (command: string) => void;
+  onClose: () => void;
+  context?: QuickCommandContext;
+}) {
   const [custom, setCustom] = useState<string[]>(() => {
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
@@ -39,8 +83,19 @@ export function QuickCommands({ onRun, onClose }: { onRun: (command: string) => 
   };
 
   const add = async () => {
-    const command = await promptText({ title: '添加快捷命令', label: '命令会在当前终端执行', placeholder: '例如 systemctl status nginx' });
+    const command = await promptText({
+      title: '添加快捷命令',
+      label: '命令会在当前终端执行；支持 {{host}} / {{username}} / {{port}} / {{folder}} 变量',
+      placeholder: '例如 echo {{username}}@{{host}}',
+    });
     if (command) saveCustom([...new Set([...custom, command])]);
+  };
+
+  const run = async (command: string) => {
+    const resolved = await resolveTemplate(command, context);
+    if (resolved === null) return;
+    onRun(resolved);
+    onClose();
   };
 
   return (
@@ -51,10 +106,7 @@ export function QuickCommands({ onRun, onClose }: { onRun: (command: string) => 
           key={item.cmd}
           className="quick-item"
           title={item.cmd}
-          onClick={() => {
-            onRun(item.cmd);
-            onClose();
-          }}
+          onClick={() => void run(item.cmd)}
         >
           <span>{item.name}</span>
           <code>{item.cmd}</code>
@@ -66,10 +118,7 @@ export function QuickCommands({ onRun, onClose }: { onRun: (command: string) => 
           <button
             className="quick-item-run"
             title={command}
-            onClick={() => {
-              onRun(command);
-              onClose();
-            }}
+            onClick={() => void run(command)}
           >
             {command}
           </button>
@@ -77,6 +126,7 @@ export function QuickCommands({ onRun, onClose }: { onRun: (command: string) => 
         </div>
       ))}
       <div className="quick-menu-foot">
+        <div className="quick-menu-hint">变量：{'{{host}}'} {'{{username}}'} {'{{port}}'} {'{{folder}}'}</div>
         <button className="btn tiny primary" onClick={() => void add()}>＋ 添加快捷命令</button>
       </div>
     </div>

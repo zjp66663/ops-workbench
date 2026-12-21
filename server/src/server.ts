@@ -24,6 +24,7 @@ import {
   listSshHosts,
   removeSshHost,
   renameSshFolder,
+  touchSshHost,
   upsertSshHost,
 } from './ssh.ts';
 import { aiChat, aiChatStream, appendAiAudit, publicAiConfig, setAiConfig } from './ai.ts';
@@ -34,16 +35,24 @@ import { handleSerialWebSocket, listSerialPorts } from './serial.ts';
 import { handleVncWebSocket } from './vnc.ts';
 import { handleSshTunnelWebSocket } from './sshtunnel.ts';
 import {
+  clearConnectionSecret,
+  getConnectionSecret,
+  hasConnectionSecret,
+  setConnectionSecret,
+} from './connectionSecrets.ts';
+import {
   cancelKvmConvertJob,
   getKvmConvertJob,
   getKvmVmDetail,
   listKvmVms,
   runKvmAction,
+  runKvmSnapshotAction,
   setKvmAutostart,
   startKvmDiskConvert,
   updateKvmConfig,
 } from './kvm.ts';
 import { handleKvmVncWebSocket } from './kvmvnc.ts';
+import { getEverythingStatus, searchEverything, startEverything } from './everything.ts';
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -350,6 +359,32 @@ async function handleApi(
       }
     }
   }
+
+  if (path === '/api/connection-secret') {
+    const id = (q.get('id') ?? '').trim();
+    if (method === 'GET') {
+      if (!id) return sendJson(res, 400, { error: '缺少连接 ID。' });
+      return sendJson(res, 200, {
+        id,
+        available: canStoreSecrets(),
+        hasSecret: hasConnectionSecret(id),
+        value: getConnectionSecret(id),
+      });
+    }
+    if (method === 'POST') {
+      const body = await readJson(req);
+      const targetId = String(body?.id ?? '').trim();
+      if (!targetId) return sendJson(res, 400, { error: '缺少连接 ID。' });
+      if (!canStoreSecrets()) return sendJson(res, 400, { error: '当前运行环境不支持安全保存密码，请使用桌面版。' });
+      const value = typeof body?.value === 'string' ? body.value : '';
+      if (!value) {
+        clearConnectionSecret(targetId);
+        return sendJson(res, 200, { id: targetId, available: true, hasSecret: false, value: null });
+      }
+      setConnectionSecret(targetId, value);
+      return sendJson(res, 200, { id: targetId, available: true, hasSecret: true, value: null });
+    }
+  }
   if (path === '/api/ssh/folders' && method === 'POST') {
     const body = await readJson(req);
     try {
@@ -434,12 +469,17 @@ async function handleApi(
       throw new HttpError(400, errorMessage(err));
     }
   }
-  const sshHostRoute = /^\/api\/ssh\/hosts\/([^/]+)(?:\/(forget-fingerprint))?$/.exec(path);
+  const sshHostRoute = /^\/api\/ssh\/hosts\/([^/]+)(?:\/(forget-fingerprint|touch))?$/.exec(path);
   if (sshHostRoute) {
     const id = decodeURIComponent(sshHostRoute[1]);
     if (sshHostRoute[2] === 'forget-fingerprint' && method === 'POST') {
       if (!forgetSshFingerprint(id)) throw new HttpError(404, `SSH 主机不存在：${id}`);
       return sendJson(res, 200, { ok: true });
+    }
+    if (sshHostRoute[2] === 'touch' && method === 'POST') {
+      const host = touchSshHost(id);
+      if (!host) throw new HttpError(404, `SSH 主机不存在：${id}`);
+      return sendJson(res, 200, { host });
     }
     if (!sshHostRoute[2] && method === 'DELETE') {
       if (!removeSshHost(id)) throw new HttpError(404, `SSH 主机不存在：${id}`);
@@ -533,15 +573,35 @@ async function handleApi(
     return sendJson(res, 200, await getKvmVmDetail(hostId, name));
   }
 
-  if (method === 'POST' && path === '/api/kvm/action') {
+    if (method === 'POST' && path === '/api/kvm/action') {
     writable();
     const body = await readJson(req);
     const hostId = String(body?.hostId ?? '');
     const name = String(body?.name ?? '');
     const action = String(body?.action ?? '');
     if (!hostId || !name || !action) throw new HttpError(400, '缺少 hostId、虚拟机名称或操作类型。');
-    return sendJson(res, 200, { message: await runKvmAction(hostId, name, action) });
-  }
+      return sendJson(res, 200, { message: await runKvmAction(hostId, name, action) });
+    }
+
+    if (method === 'POST' && path === '/api/kvm/snapshot') {
+      writable();
+      const body = await readJson(req);
+      const hostId = String(body?.hostId ?? '');
+      const name = String(body?.name ?? '');
+      const action = String(body?.action ?? '');
+      const snapshot = String(body?.snapshot ?? '');
+      if (!hostId || !name || !snapshot || !['create', 'revert', 'delete'].includes(action)) {
+        throw new HttpError(400, '缺少 hostId、虚拟机名称、快照名称或操作类型。');
+      }
+      const message = await runKvmSnapshotAction(
+        hostId,
+        name,
+        action as 'create' | 'revert' | 'delete',
+        snapshot,
+        String(body?.description ?? ''),
+      );
+      return sendJson(res, 200, { message });
+    }
 
   if (method === 'POST' && path === '/api/kvm/autostart') {
     writable();
@@ -590,6 +650,21 @@ async function handleApi(
     const job = cancelKvmConvertJob(String(body?.id ?? ''));
     if (!job) throw new HttpError(404, '磁盘转换任务不存在。');
     return sendJson(res, 200, job);
+  }
+
+  if (method === 'GET' && path === '/api/local-search/status') {
+    return sendJson(res, 200, await getEverythingStatus());
+  }
+
+  if (method === 'POST' && path === '/api/local-search/start') {
+    return sendJson(res, 200, await startEverything());
+  }
+
+  if (method === 'GET' && path === '/api/local-search') {
+    const query = q.get('q') ?? '';
+    const limit = Number(q.get('limit')) || 100;
+    const pathFilter = q.get('path') ?? '';
+    return sendJson(res, 200, await searchEverything(query, limit, pathFilter));
   }
 
   if (method === 'GET' && path === '/api/security/scan') {

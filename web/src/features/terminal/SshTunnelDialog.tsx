@@ -5,17 +5,21 @@ import type { TerminalSessionOptions } from './persistence';
 interface Props {
   onClose: () => void;
   onConnect: (kind: 'tunnel', host: SshHost, options: TerminalSessionOptions) => void;
+  initialHost?: SshHost;
+  initialOptions?: TerminalSessionOptions;
 }
 
-export function SshTunnelDialog({ onClose, onConnect }: Props) {
-  const [name, setName] = useState('');
-  const [host, setHost] = useState('');
-  const [port, setPort] = useState('22');
-  const [username, setUsername] = useState('root');
-  const [password, setPassword] = useState('');
-  const [localPort, setLocalPort] = useState('');
-  const [remoteHost, setRemoteHost] = useState('127.0.0.1');
-  const [remotePort, setRemotePort] = useState('80');
+export function SshTunnelDialog({ onClose, onConnect, initialHost, initialOptions }: Props) {
+  const tunnel = initialOptions?.tunnel;
+  const editing = Boolean(initialHost || initialOptions);
+  const [name, setName] = useState(initialHost?.name ?? '');
+  const [host, setHost] = useState(tunnel?.host ?? initialHost?.host ?? '');
+  const [port, setPort] = useState(String(tunnel?.port ?? initialHost?.port ?? 22));
+  const [username, setUsername] = useState(tunnel?.username ?? initialHost?.username ?? 'root');
+  const [password, setPassword] = useState(tunnel?.password ?? '');
+  const [localPort, setLocalPort] = useState(tunnel?.localPort ? String(tunnel.localPort) : '');
+  const [remoteHost, setRemoteHost] = useState(tunnel?.remoteHost ?? '127.0.0.1');
+  const [remotePort, setRemotePort] = useState(String(tunnel?.remotePort ?? 80));
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -52,7 +56,7 @@ export function SshTunnelDialog({ onClose, onConnect }: Props) {
     }
     const label = name.trim() || `SSH 隧道 ${h} → ${rHost}:${rPort}`;
     const syntheticHost: SshHost = {
-      id: `tunnel-${Date.now()}`,
+      id: initialHost?.id ?? `tunnel-${Date.now()}`,
       name: label,
       host: h,
       port: sshPort,
@@ -74,9 +78,9 @@ export function SshTunnelDialog({ onClose, onConnect }: Props) {
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="modal new-connection-modal" role="dialog" aria-label="新建 SSH 隧道">
+      <div className="modal new-connection-modal" role="dialog" aria-label={editing ? '编辑 SSH 隧道' : '新建 SSH 隧道'}>
         <header>
-          <h2>新建 SSH 隧道</h2>
+          <h2>{editing ? '编辑 SSH 隧道' : '新建 SSH 隧道'}</h2>
           <button className="btn tiny" onClick={onClose}>关闭</button>
         </header>
         {error && <div className="banner error-text">{error}</div>}
@@ -118,7 +122,7 @@ export function SshTunnelDialog({ onClose, onConnect }: Props) {
           <span className="muted">本地端口只监听 127.0.0.1，密码不保存到磁盘</span>
           <div className="spacer" />
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" onClick={submit}>启动隧道</button>
+          <button className="btn primary" onClick={submit}>{editing ? '保存修改' : '启动隧道'}</button>
         </footer>
       </div>
     </div>

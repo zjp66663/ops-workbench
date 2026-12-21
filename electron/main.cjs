@@ -74,6 +74,15 @@ ipcMain.handle('clipboard:read', () => clipboard.readText());
 ipcMain.handle('clipboard:write', (_event, text) => {
   clipboard.writeText(String(text ?? ''));
 });
+ipcMain.handle('file:open-path', async (_event, targetPath) => {
+  if (typeof targetPath !== 'string' || !targetPath) return '无效路径';
+  return shell.openPath(targetPath);
+});
+ipcMain.handle('file:show-in-folder', (_event, targetPath) => {
+  if (typeof targetPath !== 'string' || !targetPath) return false;
+  shell.showItemInFolder(targetPath);
+  return true;
+});
 
 function argValue(args, name) {
   const eq = args.find((a) => a.startsWith(`--${name}=`));

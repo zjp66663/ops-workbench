@@ -4,9 +4,10 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api, type PortForwardInfo, type ResourceDef } from './api';
 import { Icon } from './icons';
-import { resolvedTheme, type Settings } from './settings';
+import { resolvedTheme, type Settings, type TerminalAppearance } from './settings';
 import { copyText, downloadText } from './clipboard';
 import { promptText } from './PromptDialog';
+import { resolveTerminalTheme, terminalAppearanceFromSettings } from './features/terminal/appearance';
 import {
   age,
   podRestarts,
@@ -157,6 +158,7 @@ export function Detail({ def, object, namespace, readOnly, settings, onClose, on
               shell={settings.shell || '/bin/sh'}
               theme={resolvedTheme(settings.theme)}
               fontSize={settings.terminalFontSize}
+              appearance={terminalAppearanceFromSettings(settings, resolvedTheme(settings.theme))}
             />
           )}
         </div>
@@ -615,16 +617,6 @@ function Logs({ object, namespace, settings }: { object: any; namespace: string;
   );
 }
 
-const DETAIL_TERM_DARK = { background: '#0b0c0e', foreground: '#eceae5', cursor: '#d9b36c', selectionBackground: '#334155' };
-const DETAIL_TERM_LIGHT = {
-  background: '#f4f2ee',
-  foreground: '#1b1a18',
-  cursor: '#8c6a2e',
-  selectionBackground: 'rgba(140, 106, 46, 0.22)',
-  black: '#1b1a18', red: '#a3463c', green: '#3f7a52', yellow: '#8f6d1e', blue: '#4c5e86', magenta: '#7a4a7a', cyan: '#3a6b75', white: '#77736b',
-  brightBlack: '#77736b', brightRed: '#c05a4e', brightGreen: '#4b9463', brightYellow: '#a9842d', brightBlue: '#5c73a3', brightMagenta: '#925a92', brightCyan: '#48848f', brightWhite: '#a6a199',
-};
-
 function TerminalView({
   object,
   namespace,
@@ -632,6 +624,7 @@ function TerminalView({
   shell,
   theme,
   fontSize,
+  appearance,
 }: {
   object: any;
   namespace: string;
@@ -639,8 +632,11 @@ function TerminalView({
   shell: string;
   theme: 'dark' | 'light';
   fontSize: number;
+  appearance: TerminalAppearance;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const termRef = useRef<Terminal | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -651,14 +647,20 @@ function TerminalView({
     const host = hostRef.current;
     if (!host) return;
     const term = new Terminal({
-        fontSize,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      cursorBlink: true,
-      theme: theme === 'light' ? DETAIL_TERM_LIGHT : DETAIL_TERM_DARK,
+      fontSize: appearance.fontSize,
+      fontFamily: appearance.fontFamily,
+      lineHeight: appearance.lineHeight,
+      letterSpacing: appearance.letterSpacing,
+      cursorStyle: appearance.cursorStyle,
+      cursorBlink: appearance.cursorBlink,
+      theme: resolveTerminalTheme(appearance.theme, theme),
+      scrollback: appearance.scrollback,
       convertEol: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    fitRef.current = fit;
+    termRef.current = term;
     term.open(host);
     fit.fit();
 
@@ -687,9 +689,36 @@ function TerminalView({
       dataDisposable.dispose();
       ws.close();
       term.dispose();
+      fitRef.current = null;
+      termRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [object.metadata.name, namespace, readOnly, shell, theme]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontSize = appearance.fontSize;
+    term.options.fontFamily = appearance.fontFamily;
+    term.options.lineHeight = appearance.lineHeight;
+    term.options.letterSpacing = appearance.letterSpacing;
+    term.options.cursorStyle = appearance.cursorStyle;
+    term.options.cursorBlink = appearance.cursorBlink;
+    term.options.scrollback = appearance.scrollback;
+    try {
+      fitRef.current?.fit();
+    } catch {
+      /* ignore */
+    }
+  }, [
+    appearance.fontSize,
+    appearance.fontFamily,
+    appearance.lineHeight,
+    appearance.letterSpacing,
+    appearance.cursorStyle,
+    appearance.cursorBlink,
+    appearance.scrollback,
+  ]);
 
   return (
     <div className="terminal-pane">

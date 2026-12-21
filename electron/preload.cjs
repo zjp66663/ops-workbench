@@ -13,4 +13,6 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   clipboardRead: () => ipcRenderer.invoke('clipboard:read'),
   clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),
+  openPath: (path) => ipcRenderer.invoke('file:open-path', path),
+  showItemInFolder: (path) => ipcRenderer.invoke('file:show-in-folder', path),
 });

@@ -19,8 +19,18 @@ export interface SshHost {
   port: number;
   username: string;
   auth: 'password' | 'key';
-  /** 可选分组（类似 HexHub 的主机分组） */
+  /** 可选分组（支持多级路径） */
   group?: string;
+  /** 资产图标类型（server / linux / windows / database / network / cloud / web / container / monitor / serial） */
+  icon?: string;
+  /** 资产收藏 */
+  favorite?: boolean;
+  /** 资产标签 */
+  tags?: string[];
+  /** 资产备注 */
+  notes?: string;
+  /** 最近一次连接时间 */
+  lastConnectedAt?: string;
   /** 私钥在本机的路径（仅 key 认证）。 */
   keyPath?: string;
   /** 首次连接记录的主机密钥指纹（SHA256:...），之后连接时校验。 */
@@ -141,6 +151,31 @@ export function listSshHosts(): SshHost[] {
 
 // ---------------------------------------------------------------- 文件夹分类
 
+function normalizeFolderPath(input: string): string {
+  const parts = String(input ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.length) throw new Error('请填写文件夹名称。');
+  if (parts.some((part) => part === '.' || part === '..')) throw new Error('文件夹名称不合法。');
+  return parts.join('/');
+}
+
+function tryNormalizeFolderPath(input: string): string {
+  try {
+    return normalizeFolderPath(input);
+  } catch {
+    return '';
+  }
+}
+
+function folderPrefixes(path: string): string[] {
+  const parts = path.split('/');
+  return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+}
+
 function foldersFile(): string {
   return process.env.K8S_CONSOLE_SSH_FOLDERS_FILE || join(dirname(sshStateFile()), 'ssh-folders.json');
 }
@@ -160,40 +195,49 @@ function saveFolderStore(folders: string[]): void {
   writeFileSync(file, JSON.stringify({ version: 1, folders }, null, 2), 'utf8');
 }
 
-/** 文件夹列表 = 已创建的空/非空文件夹 ∪ 主机上已有的分组名（兼容手工输入的分组）。 */
+/** 文件夹列表 = 已创建的空/非空文件夹 ∪ 主机上已有的分组名（包含所有父级路径）。 */
 export function listSshFolders(): string[] {
-  const names = new Set<string>(loadFolderStore());
-  for (const host of loadStore()) if (host.group) names.add(host.group);
+  const names = new Set<string>();
+  const add = (value: string) => {
+    const clean = tryNormalizeFolderPath(value);
+    if (clean) for (const prefix of folderPrefixes(clean)) names.add(prefix);
+  };
+  for (const folder of loadFolderStore()) add(folder);
+  for (const host of loadStore()) if (host.group) add(host.group);
   return [...names].filter(Boolean).sort((a, b) => a.localeCompare(b));
 }
 
 export function createSshFolder(name: string): string[] {
-  const clean = String(name ?? '').trim();
-  if (!clean) throw new Error('请填写文件夹名称。');
-  if (/[\\/]/.test(clean)) throw new Error('文件夹名称不能包含斜杠。');
+  const clean = normalizeFolderPath(name);
   const folders = listSshFolders();
   if (folders.includes(clean)) throw new Error(`文件夹「${clean}」已存在。`);
-  const stored = loadFolderStore();
-  stored.push(clean);
-  saveFolderStore(stored);
+  const stored = loadFolderStore().map(tryNormalizeFolderPath).filter(Boolean);
+  for (const prefix of folderPrefixes(clean)) stored.push(prefix);
+  const unique = [...new Set(stored)];
+  saveFolderStore(unique);
   return listSshFolders();
 }
 
 export function renameSshFolder(from: string, to: string): string[] {
-  const oldName = String(from ?? '').trim();
-  const newName = String(to ?? '').trim();
-  if (!oldName || !newName) throw new Error('缺少文件夹名称。');
+  const oldName = normalizeFolderPath(from);
+  const newName = normalizeFolderPath(to);
   if (oldName === newName) return listSshFolders();
-  if (!listSshFolders().includes(oldName)) throw new Error('文件夹不存在。');
+  const folders = listSshFolders();
+  if (!folders.includes(oldName)) throw new Error('文件夹不存在。');
+  if (newName.startsWith(`${oldName}/`)) throw new Error('不能把文件夹移动到自己的子目录。');
   if (listSshFolders().includes(newName)) throw new Error(`文件夹「${newName}」已存在。`);
-  const stored = loadFolderStore().filter((name) => name !== oldName);
-  stored.push(newName);
-  saveFolderStore(stored);
+  const isDescendant = (name: string) => name === oldName || name.startsWith(`${oldName}/`);
+  const stored = loadFolderStore().map(tryNormalizeFolderPath).filter((name) => name && !isDescendant(name));
+  for (const folder of folders.filter(isDescendant)) {
+    stored.push(`${newName}${folder.slice(oldName.length)}`);
+  }
+  for (const prefix of folderPrefixes(newName)) stored.push(prefix);
+  saveFolderStore([...new Set(stored)]);
   const hosts = loadStore();
   let changed = false;
   for (const host of hosts) {
-    if (host.group === oldName) {
-      host.group = newName;
+    if (host.group && isDescendant(host.group)) {
+      host.group = `${newName}${host.group.slice(oldName.length)}`;
       changed = true;
     }
   }
@@ -203,13 +247,13 @@ export function renameSshFolder(from: string, to: string): string[] {
 
 /** 删除文件夹只解除分类，不会删除其中的主机。 */
 export function deleteSshFolder(name: string): string[] {
-  const target = String(name ?? '').trim();
-  if (!target) throw new Error('缺少文件夹名称。');
-  saveFolderStore(loadFolderStore().filter((folder) => folder !== target));
+  const target = normalizeFolderPath(name);
+  const isDescendant = (folder: string) => folder === target || folder.startsWith(`${target}/`);
+  saveFolderStore(loadFolderStore().map(tryNormalizeFolderPath).filter((folder) => folder && !isDescendant(folder)));
   const hosts = loadStore();
   let changed = false;
   for (const host of hosts) {
-    if (host.group === target) {
+    if (host.group && isDescendant(host.group)) {
       host.group = undefined;
       changed = true;
     }
@@ -228,13 +272,21 @@ export function upsertSshHost(input: any): SshHost {
   const username = String(input?.username ?? '').trim();
   const port = Number(input?.port ?? 22);
   const auth = input?.auth === 'key' ? 'key' : 'password';
-  const group = typeof input?.group === 'string' ? input.group.trim() : '';
+  const group = typeof input?.group === 'string' && input.group.trim() ? normalizeFolderPath(input.group) : '';
+  const icon = typeof input?.icon === 'string' ? input.icon.trim() : '';
+  const favorite = input?.favorite === true;
+  const tags: string[] = Array.isArray(input?.tags)
+    ? Array.from(new Set<string>(input.tags.map((tag: unknown) => String(tag ?? '').trim()).filter(Boolean))).slice(0, 30)
+    : [];
+  const notes = typeof input?.notes === 'string' ? input.notes.trim().slice(0, 2000) : '';
+  const lastConnectedAt = typeof input?.lastConnectedAt === 'string' ? input.lastConnectedAt.trim() : '';
   const keyPath = typeof input?.keyPath === 'string' ? input.keyPath.trim() : '';
   if (!name) throw new Error('请填写主机名称。');
   if (!host) throw new Error('请填写主机地址（IP 或域名）。');
   if (!username) throw new Error('请填写登录用户名。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须是 1-65535 的整数。');
   if (auth === 'key' && !keyPath) throw new Error('私钥认证需要填写本机私钥文件路径。');
+  const hasSavePasswordField = Object.prototype.hasOwnProperty.call(input ?? {}, 'savePassword');
   const savePassword = input?.savePassword === true;
   const rawSecret = auth === 'key' ? input?.passphrase : input?.password;
   const secretValue = typeof rawSecret === 'string' ? rawSecret : '';
@@ -260,12 +312,17 @@ export function upsertSshHost(input: any): SshHost {
     existing.username = username;
     existing.auth = auth;
     existing.group = group || undefined;
+    existing.icon = icon || undefined;
+    existing.favorite = favorite || undefined;
+    existing.tags = tags.length ? tags : undefined;
+    existing.notes = notes || undefined;
+    if (lastConnectedAt) existing.lastConnectedAt = lastConnectedAt;
     existing.keyPath = auth === 'key' ? keyPath : undefined;
     existing.updatedAt = now;
     // 地址/端口变了，旧主机指纹不再适用
     if (existing.host !== host || existing.port !== port) existing.fingerprint = undefined;
     saveStore(hosts);
-    if (identityChanged || savePassword === false) clearHostSecret(existing.id);
+    if (identityChanged || (hasSavePasswordField && savePassword === false)) clearHostSecret(existing.id);
     if (savePassword && secretValue) setHostSecret(existing.id, auth === 'key' ? 'passphrase' : 'password', secretValue);
     invalidateSshHostPool(existing.id);
     return withSavedSecret(existing);
@@ -278,6 +335,11 @@ export function upsertSshHost(input: any): SshHost {
     username,
     auth,
     group: group || undefined,
+    icon: icon || undefined,
+    favorite: favorite || undefined,
+    tags: tags.length ? tags : undefined,
+    notes: notes || undefined,
+    lastConnectedAt: lastConnectedAt || undefined,
     keyPath: auth === 'key' ? keyPath : undefined,
     updatedAt: now,
   };
@@ -296,6 +358,15 @@ export function removeSshHost(id: string): boolean {
   clearHostSecret(id);
   invalidateSshHostPool(id);
   return true;
+}
+
+export function touchSshHost(id: string): SshHost | undefined {
+  const hosts = loadStore();
+  const host = hosts.find((item) => item.id === id);
+  if (!host) return undefined;
+  host.lastConnectedAt = new Date().toISOString();
+  saveStore(hosts);
+  return withSavedSecret(host);
 }
 
 export function forgetSshFingerprint(id: string): boolean {

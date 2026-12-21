@@ -108,8 +108,13 @@ export interface SshHost {
   host: string;
   port: number;
   username: string;
-  auth: 'password' | 'key';
-  group?: string;
+    auth: 'password' | 'key';
+    group?: string;
+    icon?: string;
+    favorite?: boolean;
+    tags?: string[];
+    notes?: string;
+    lastConnectedAt?: string;
   keyPath?: string;
   fingerprint?: string;
   hasSavedSecret?: boolean;
@@ -151,6 +156,24 @@ export interface KvmConvertJob {
   error?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface EverythingStatus {
+  supported: boolean;
+  running: boolean;
+  esPath: string;
+  everythingPath: string;
+  version?: string;
+  error?: string;
+}
+
+export interface LocalSearchResult {
+  path: string;
+  name: string;
+  size: number;
+  modified: string;
+  isDirectory: boolean;
+  extension: string;
 }
 
 export interface LocalRoot {
@@ -230,12 +253,20 @@ export const api = {
   portForwards: () => request<{ items: PortForwardInfo[] }>('/api/portforward'),
   helmReleases: () => request<{ items: HelmRelease[]; error?: string }>('/api/helm/releases'),
     securityScan: () => request<{ findings: SecurityFinding[] }>('/api/security/scan'),
+    localSearchStatus: () => request<EverythingStatus>('/api/local-search/status'),
+    startEverything: () => request<EverythingStatus>('/api/local-search/start', { method: 'POST' }),
+    localSearch: (query: string, limit = 100, path = '') =>
+      request<{ results: LocalSearchResult[]; count: number; query: string; source: 'everything' }>(
+        `/api/local-search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}&path=${encodeURIComponent(path)}`,
+      ),
     kvmVms: (hostId: string) =>
       request<{ vms: KvmVm[] }>(`/api/kvm/vms?hostId=${encodeURIComponent(hostId)}`),
     kvmVm: (hostId: string, name: string) =>
       request<KvmVmDetail>(`/api/kvm/vm?hostId=${encodeURIComponent(hostId)}&name=${encodeURIComponent(name)}`),
     kvmAction: (payload: { hostId: string; name: string; action: string }) =>
       request<{ message: string }>('/api/kvm/action', { method: 'POST', body: JSON.stringify(payload) }),
+    kvmSnapshot: (payload: { hostId: string; name: string; action: 'create' | 'revert' | 'delete'; snapshot: string; description?: string }) =>
+      request<{ message: string }>('/api/kvm/snapshot', { method: 'POST', body: JSON.stringify(payload) }),
     kvmAutostart: (payload: { hostId: string; name: string; autostart: boolean }) =>
       request<{ message: string }>('/api/kvm/autostart', { method: 'POST', body: JSON.stringify(payload) }),
     kvmUpdateConfig: (payload: { hostId: string; name: string; vcpus?: number; memoryKb?: number }) =>
@@ -280,7 +311,18 @@ export const api = {
   },
   restore: (payload: { content: string; mode: 'apply' | 'skip'; dryRun: boolean }) =>
     request<RestoreResult>('/api/restore', { method: 'POST', body: JSON.stringify(payload) }),
-    sshHosts: () => request<{ hosts: SshHost[]; folders?: string[]; secureStorage?: boolean }>('/api/ssh/hosts'),
+      sshHosts: () => request<{ hosts: SshHost[]; folders?: string[]; secureStorage?: boolean }>('/api/ssh/hosts'),
+      touchSshHost: (id: string) =>
+        request<{ host: SshHost }>(`/api/ssh/hosts/${encodeURIComponent(id)}/touch`, { method: 'POST', body: '{}' }),
+      connectionSecret: (id: string) =>
+        request<{ id: string; available: boolean; hasSecret: boolean; value: string | null }>(
+          `/api/connection-secret?id=${encodeURIComponent(id)}`,
+        ),
+      saveConnectionSecret: (id: string, value: string) =>
+        request<{ id: string; available: boolean; hasSecret: boolean; value: null }>('/api/connection-secret', {
+          method: 'POST',
+          body: JSON.stringify({ id, value }),
+        }),
     localRoots: () => request<{ roots: LocalRoot[] }>('/api/sftp/local/roots'),
     localList: (path: string) =>
       request<{ path: string; parent: string | null; entries: LocalEntry[] }>(

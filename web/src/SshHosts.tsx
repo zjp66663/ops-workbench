@@ -1,6 +1,7 @@
-import { useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { SshHost } from './api';
 import { Icon } from './icons';
+import { AssetIcon, StarIcon } from './assetIcons';
 
 interface Props {
   hosts: SshHost[];
@@ -9,11 +10,14 @@ interface Props {
   onConnect: (host: SshHost) => void;
   onRemove: (host: SshHost) => void;
   onContextMenu?: (event: ReactMouseEvent, host: SshHost) => void;
+  onToggleFavorite?: (host: SshHost) => void;
+  onDetails?: (host: SshHost) => void;
   extraConnectionCount?: number;
 }
 
-export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextMenu, extraConnectionCount = 0 }: Props) {
+export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextMenu, onToggleFavorite, onDetails, extraConnectionCount = 0 }: Props) {
   const [query, setQuery] = useState('');
+  const [actionsMenu, setActionsMenu] = useState<{ host: SshHost; x: number; y: number } | null>(null);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return hosts;
@@ -24,6 +28,13 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextM
         .includes(q),
     );
   }, [hosts, query]);
+
+  useEffect(() => {
+    if (!actionsMenu) return;
+    const dismiss = () => setActionsMenu(null);
+    window.addEventListener('mousedown', dismiss);
+    return () => window.removeEventListener('mousedown', dismiss);
+  }, [actionsMenu]);
 
   return (
     <div className="conn-wrap">
@@ -75,9 +86,21 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextM
                 <tr key={host.id} onDoubleClick={() => onConnect(host)} onContextMenu={(event) => onContextMenu?.(event, host)}>
                   <td>
                     <div className="host-name-cell">
-                      <span className="rail-avatar ssh-avatar"><Icon name="terminal" size={12} /></span>
-                      <span>{host.name}</span>
+                      <button
+                        className={`host-favorite-btn ${host.favorite ? 'active' : ''}`}
+                        title={host.favorite ? '取消收藏' : '收藏'}
+                        aria-label={host.favorite ? '取消收藏' : '收藏'}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onToggleFavorite?.(host);
+                        }}
+                      >
+                        <StarIcon size={14} filled={Boolean(host.favorite)} />
+                      </button>
+                      <AssetIcon kind="auto" host={host} size={22} />
+                      <span className="host-name-text">{host.name}</span>
                       {host.hasSavedSecret && <span className="pill ok">已保存</span>}
+                      {host.tags?.slice(0, 2).map((tag) => <span className="asset-tag" key={tag}>{tag}</span>)}
                     </div>
                   </td>
                   <td><span className="mono-sm">{host.host}</span></td>
@@ -88,8 +111,22 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextM
                   <td>
                     <div className="host-row-actions">
                       <button className="btn tiny primary" onClick={() => onConnect(host)}>连接</button>
-                      <button className="btn tiny" onClick={() => onEdit(host)}>编辑</button>
-                      <button className="btn tiny danger" onClick={() => onRemove(host)}>删除</button>
+                      <button
+                        className="btn tiny host-more-btn"
+                        title="更多操作"
+                        aria-label={`更多操作 ${host.name}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          setActionsMenu({
+                            host,
+                            x: Math.max(8, Math.min(rect.right - 168, window.innerWidth - 184)),
+                            y: Math.min(rect.bottom + 4, window.innerHeight - 150),
+                          });
+                        }}
+                      >
+                        ⋯
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -101,6 +138,24 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextM
               )}
             </tbody>
           </table>
+        </div>
+      )}
+      {actionsMenu && (
+        <div
+          className="host-actions-pop"
+          style={{ left: actionsMenu.x, top: actionsMenu.y }}
+          role="menu"
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button onClick={() => { setActionsMenu(null); onDetails?.(actionsMenu.host); }}>
+            <Icon name="overview" size={14} /> 详情
+          </button>
+          <button onClick={() => { setActionsMenu(null); onEdit(actionsMenu.host); }}>
+            <Icon name="edit" size={14} /> 编辑
+          </button>
+          <button className="danger-text" onClick={() => { setActionsMenu(null); onRemove(actionsMenu.host); }}>
+            <Icon name="trash" size={14} /> 删除
+          </button>
         </div>
       )}
     </div>

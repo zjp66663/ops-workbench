@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usageTone } from './usage';
 
 export interface ServerHostInfo {
   name: string;
@@ -39,6 +40,23 @@ export interface ServerMetrics {
   rxRate: number;
   txRate: number;
   cpu: CpuMetrics;
+  diskParts: DiskPartitionMetric[];
+  processes: ProcessMetric[];
+}
+
+export interface DiskPartitionMetric {
+  filesystem: string;
+  mount: string;
+  totalMb: number;
+  usedMb: number;
+  pct: number;
+}
+
+export interface ProcessMetric {
+  pid: string;
+  name: string;
+  cpu: number;
+  mem: number;
 }
 
 const COMMAND = `sh -c '${[
@@ -68,6 +86,10 @@ const COMMAND = `sh -c '${[
   'cat /proc/stat',
   'printf "###UPTIME2\\n"',
   'cat /proc/uptime',
+  'printf "###DISKPARTS\\n"',
+  'df -Pm 2>/dev/null | head -20',
+  'printf "###PROCESSES\\n"',
+  'ps -eo pid,comm,%cpu,%mem --sort=-%cpu 2>/dev/null | head -9',
 ].join('; ')}'`;
 
 function parseSections(output: string): Record<string, string> {
@@ -202,6 +224,34 @@ function parseMetrics(output: string): ServerMetrics {
   const diskUsedMb = Number(diskParts[2]) || 0;
   const diskUseText = Number((diskParts[4] ?? '').replace('%', '')) || (diskTotalMb > 0 ? (diskUsedMb / diskTotalMb) * 100 : 0);
 
+  const diskPartitions: DiskPartitionMetric[] = [];
+  for (const line of (sections.DISKPARTS ?? '').split(/\r?\n/).map((item) => item.trim()).filter(Boolean)) {
+    if (/^Filesystem\b/i.test(line)) continue;
+    const fields = line.split(/\s+/);
+    if (fields.length < 6 || !fields[0] || /^(tmpfs|devtmpfs|proc|sysfs|cgroup|overlay|shm)$/i.test(fields[0])) continue;
+    const mount = fields[5];
+    if (!mount.startsWith('/')) continue;
+    const totalMb = Number(fields[1]) || 0;
+    const usedMb = Number(fields[2]) || 0;
+    const pct = Number((fields[4] ?? '').replace('%', '')) || (totalMb > 0 ? (usedMb / totalMb) * 100 : 0);
+    diskPartitions.push({ filesystem: fields[0], mount, totalMb, usedMb, pct });
+    if (diskPartitions.length >= 12) break;
+  }
+
+  const processes: ProcessMetric[] = [];
+  for (const line of (sections.PROCESSES ?? '').split(/\r?\n/).map((item) => item.trim()).filter(Boolean)) {
+    if (/^PID\b/i.test(line)) continue;
+    const fields = line.split(/\s+/);
+    if (fields.length < 4) continue;
+    const pid = fields[0];
+    const name = fields[1];
+    const cpu = Number(fields[2]);
+    const mem = Number(fields[3]);
+    if (!pid || !name || !Number.isFinite(cpu) || !Number.isFinite(mem)) continue;
+    processes.push({ pid, name, cpu, mem });
+    if (processes.length >= 8) break;
+  }
+
   const net1 = parseNetSnapshot(sections.NET1);
   const net2 = parseNetSnapshot(sections.NET2);
   const cpu1 = parseCpuSnapshot(sections.CPU1);
@@ -245,6 +295,8 @@ function parseMetrics(output: string): ServerMetrics {
       count: cores.length,
       cores,
     },
+    diskParts: diskPartitions,
+    processes,
   };
 }
 
@@ -291,8 +343,9 @@ export function useServerMetrics(
 }
 
 function MeterRow({ label, value, pct, sub }: { label: string; value: string; pct: number; sub?: string }) {
+  const tone = usageTone(pct);
   return (
-    <div className="srv-side-row" title={sub ? `${label}：${sub}` : `${label}：${value}`}>
+    <div className={`srv-side-row tone-${tone}`} title={sub ? `${label}：${sub}` : `${label}：${value}`}>
       <div className="srv-side-row-head">
         <span>{label}</span>
         <span className="srv-side-value">{value}</span>
@@ -348,7 +401,7 @@ export function ServerSidePanel({
     >
       <div className="srv-side-head">
         <span>服务器</span>
-        <span className="srv-side-badge">{loading ? '…' : metrics ? `${Math.round(cpuPct)}%` : '—'}</span>
+        <span className={`srv-side-badge tone-${usageTone(cpuPct)}`}>{loading ? '…' : metrics ? `${Math.round(cpuPct)}%` : '—'}</span>
         <button
           className="srv-side-collapse"
           title="收起服务器面板"
@@ -392,8 +445,9 @@ export function ServerSidePanel({
 }
 
 function DetailBar({ label, value, pct }: { label: string; value: string; pct: number }) {
+  const tone = usageTone(pct);
   return (
-    <div className="srv-detail-meter">
+    <div className={`srv-detail-meter tone-${tone}`}>
       <div className="srv-detail-meter-head">
         <span>{label}</span>
         <span>{value}</span>
@@ -469,9 +523,9 @@ export function ServerDetailPanel({
             <section className="srv-detail-card">
               <div className="srv-detail-card-head">
                 <h3>CPU</h3>
-                <span className="srv-detail-big">{cpu ? `${cpu.usage.toFixed(1)}%` : '—'}</span>
+                <span className={`srv-detail-big tone-${usageTone(cpu?.usage ?? 0)}`}>{cpu ? `${cpu.usage.toFixed(1)}%` : '—'}</span>
               </div>
-              <div className="srv-detail-bar">
+              <div className={`srv-detail-bar tone-${usageTone(cpu?.usage ?? 0)}`}>
                 <span style={{ width: `${Math.max(1, Math.min(100, cpu?.usage ?? 0))}%` }} />
               </div>
               <div className="srv-detail-kv">
@@ -481,9 +535,9 @@ export function ServerDetailPanel({
               </div>
               <div className="srv-cpu-grid">
                 {cpu?.cores.map((core) => (
-                  <div className="srv-cpu-core" key={core.id}>
+                <div className={`srv-cpu-core tone-${usageTone(core.usage)}`} key={core.id}>
                     <div className="srv-cpu-core-head"><span>CPU{core.id}</span><span>{core.usage.toFixed(1)}%</span></div>
-                    <div className="srv-detail-bar"><span style={{ width: `${Math.max(1, Math.min(100, core.usage))}%` }} /></div>
+                <div className={`srv-detail-bar tone-${usageTone(core.usage)}`}><span style={{ width: `${Math.max(1, Math.min(100, core.usage))}%` }} /></div>
                   </div>
                 ))}
               </div>
@@ -492,7 +546,7 @@ export function ServerDetailPanel({
             <section className="srv-detail-card">
               <div className="srv-detail-card-head">
                 <h3>内存</h3>
-                <span className="srv-detail-big">{metrics.memPct.toFixed(1)}%</span>
+                <span className={`srv-detail-big tone-${usageTone(metrics.memPct)}`}>{metrics.memPct.toFixed(1)}%</span>
               </div>
               <DetailBar label="物理内存" value={`${memUsedGb} / ${memTotalGb}`} pct={metrics.memPct} />
               <DetailBar
@@ -505,9 +559,20 @@ export function ServerDetailPanel({
             <section className="srv-detail-card">
               <div className="srv-detail-card-head">
                 <h3>磁盘</h3>
-                <span className="srv-detail-big">{metrics.diskPct.toFixed(1)}%</span>
+                <span className={`srv-detail-big tone-${usageTone(metrics.diskPct)}`}>{metrics.diskPct.toFixed(1)}%</span>
               </div>
               <DetailBar label="根分区" value={`${diskUsed} / ${diskTotal}`} pct={metrics.diskPct} />
+              {metrics.diskParts.filter((part) => part.mount !== '/').slice(0, 6).map((part) => (
+                <div className="srv-disk-row" key={`${part.filesystem}-${part.mount}`}>
+                  <div className="srv-disk-row-head">
+                    <span title={`${part.filesystem} · ${formatBytes(part.usedMb * 1024 * 1024)} / ${formatBytes(part.totalMb * 1024 * 1024)}`}>{part.mount}</span>
+                    <b className={`tone-${usageTone(part.pct)}`}>{part.pct.toFixed(1)}%</b>
+                  </div>
+                  <div className={`srv-detail-bar tone-${usageTone(part.pct)}`}>
+                    <span style={{ width: `${Math.max(1, Math.min(100, part.pct))}%` }} />
+                  </div>
+                </div>
+              ))}
             </section>
 
             <section className="srv-detail-card">
@@ -519,6 +584,30 @@ export function ServerDetailPanel({
               <div className="srv-detail-net-row"><span>下载速率</span><b className="down">{formatRate(metrics.rxRate)}</b></div>
               <div className="srv-detail-net-row"><span>累计上行</span><b>{formatBytes(metrics.netTxBytes)}</b></div>
               <div className="srv-detail-net-row"><span>累计下行</span><b>{formatBytes(metrics.netRxBytes)}</b></div>
+            </section>
+
+            <section className="srv-detail-card srv-detail-card-wide">
+              <div className="srv-detail-card-head">
+                <h3>Top 进程</h3>
+                <span className="muted">按 CPU 使用率</span>
+              </div>
+              {metrics.processes.length ? (
+                <div className="srv-process-table">
+                  <div className="srv-process-row srv-process-header">
+                    <span>PID</span><span>进程</span><span>CPU</span><span>内存</span>
+                  </div>
+                  {metrics.processes.map((process) => (
+                    <div className="srv-process-row" key={`${process.pid}-${process.name}`}>
+                      <span className="mono-sm">{process.pid}</span>
+                      <span className="srv-process-name" title={process.name}>{process.name}</span>
+                      <span className={`tone-${usageTone(process.cpu)}`}>{process.cpu.toFixed(1)}%</span>
+                      <span className={`tone-${usageTone(process.mem)}`}>{process.mem.toFixed(1)}%</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="muted">暂无进程数据</div>
+              )}
             </section>
           </div>
         )}

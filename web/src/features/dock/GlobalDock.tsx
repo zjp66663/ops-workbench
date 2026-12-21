@@ -2,15 +2,17 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { LocalTerminal } from '../terminal/LocalTerminal';
 import { PortForwardManager } from '../port-forward/PortForwardManager';
 import { dockStore } from './persistence';
+import type { TerminalAppearance } from '../../settings';
 
 interface Props {
   theme: 'dark' | 'light';
   fontSize: number;
+  appearance?: TerminalAppearance;
   defaultNamespace: string;
   clusterId: string | null;
 }
 
-export function GlobalDock({ theme, fontSize, defaultNamespace, clusterId }: Props) {
+export function GlobalDock({ theme, fontSize, appearance, defaultNamespace, clusterId }: Props) {
   const initial = useRef(dockStore.read()).current;
   const [open, setOpen] = useState(initial.open);
   const [tab, setTab] = useState<'terminal' | 'portforward'>(initial.tab);
@@ -91,6 +93,7 @@ export function GlobalDock({ theme, fontSize, defaultNamespace, clusterId }: Pro
               visible={tab === 'terminal'}
               theme={theme}
               fontSize={fontSize}
+              appearance={appearance}
               onClose={() => setOpen(false)}
             />
           )}
