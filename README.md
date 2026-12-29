@@ -46,7 +46,7 @@
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.5.exe
+OpsWorkbench-Setup-1.2.6.exe
 ```
 
 说明：
@@ -191,7 +191,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.5.exe
+dist-installer/OpsWorkbench-Setup-1.2.6.exe
 ```
 
 ---

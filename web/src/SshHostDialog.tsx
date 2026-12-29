@@ -102,7 +102,7 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
           </label>
           <label className={`form-field ${fieldErrors.host ? 'invalid' : ''}`}>
             <span className="connect-label">主机地址</span>
-            <input className="field" placeholder="IP 或域名，例如 192.168.11.190" value={address} onChange={(e) => setAddress(e.target.value)} />
+            <input className="field" placeholder="IP 或域名，例如 127.0.0.1" value={address} onChange={(e) => setAddress(e.target.value)} />
             {fieldErrors.host && <span className="field-error">{fieldErrors.host}</span>}
           </label>
           <label className={`form-field ${fieldErrors.port ? 'invalid' : ''}`}>

@@ -618,7 +618,7 @@ table.mini.compact td { padding: 7px 8px; }
 .ns-multi-divider { height: 1px; background: var(--line-soft); margin: 3px 0; }
 .ns-multi-list { display: flex; flex-direction: column; gap: 2px; }
 .form-wide { grid-column: 1 / -1; }
-.ssh-host-modal { width: min(640px, 92vw); }
+.ssh-host-modal { width: min(640px, 92vw); max-height: calc(100vh - 48px); overflow-y: auto; overscroll-behavior: contain; }
 .ssh-fp-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line-soft); }
 .ssh-secret-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line-soft); }
 .ssh-secret-inputs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

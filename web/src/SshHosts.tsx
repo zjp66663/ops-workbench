@@ -8,6 +8,7 @@ interface Props {
   onAdd: () => void;
   onEdit: (host: SshHost) => void;
   onConnect: (host: SshHost) => void;
+  onReconnect?: (host: SshHost) => void;
   onRemove: (host: SshHost) => void;
   onContextMenu?: (event: ReactMouseEvent, host: SshHost) => void;
   onToggleFavorite?: (host: SshHost) => void;
@@ -15,7 +16,7 @@ interface Props {
   extraConnectionCount?: number;
 }
 
-export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextMenu, onToggleFavorite, onDetails, extraConnectionCount = 0 }: Props) {
+export function SshHosts({ hosts, onAdd, onEdit, onConnect, onReconnect, onRemove, onContextMenu, onToggleFavorite, onDetails, extraConnectionCount = 0 }: Props) {
   const [query, setQuery] = useState('');
   const [actionsMenu, setActionsMenu] = useState<{ host: SshHost; x: number; y: number } | null>(null);
   const filtered = useMemo(() => {
@@ -83,7 +84,7 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onRemove, onContextM
             </thead>
             <tbody>
               {filtered.map((host) => (
-                <tr key={host.id} onDoubleClick={() => onConnect(host)} onContextMenu={(event) => onContextMenu?.(event, host)}>
+                <tr key={host.id} onDoubleClick={() => (onReconnect ?? onConnect)(host)} onContextMenu={(event) => onContextMenu?.(event, host)}>
                   <td>
                     <div className="host-name-cell">
                       <button

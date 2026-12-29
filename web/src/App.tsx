@@ -277,6 +277,8 @@ export default function App() {
   const [sshSecureStorage, setSshSecureStorage] = useState(false);
   const [sshDialog, setSshDialog] = useState<{ host?: SshHost; group?: string } | null>(null);
   const [sshSessions, setSshSessions] = useState<SshSession[]>(() => terminalWorkspaceStore.read().sessions);
+  const openingSshHostIds = useRef(new Set<string>());
+  const openingFolderIds = useRef(new Set<string>());
   const [activeSshId, setActiveSshId] = useState<string | null>(() => {
     const workspace = terminalWorkspaceStore.read();
     return workspace.activeId && workspace.sessions.some((item) => item.id === workspace.activeId)
@@ -693,7 +695,28 @@ export default function App() {
     return resource ? labelOf(resource) : key;
   };
 
-  const openSshSession = (host: SshHost) => {
+  const openSshSession = (host: SshHost, reconnect = false) => {
+    const matches = findSshSessions(host);
+    const existing = matches[0];
+    if (existing) {
+      if (reconnect) {
+        setSshSessions((prev) => prev.filter((session) => !matches.some((match) => match.id === session.id)));
+      } else {
+      setMode('ssh');
+      localStorage.setItem(MODE_KEY, 'ssh');
+      setView('__ssh');
+      setSshPicker(false);
+      setSshSplit(null);
+      setSshSyncInput(false);
+      setSshMaximized(false);
+      setActiveSshId(existing.id);
+      return;
+      }
+    }
+    if (!reconnect && openingSshHostIds.current.has(host.id)) return;
+    openingSshHostIds.current.delete(host.id);
+    openingSshHostIds.current.add(host.id);
+    window.setTimeout(() => openingSshHostIds.current.delete(host.id), 700);
     touchSshHost(host);
     setMode('ssh');
     localStorage.setItem(MODE_KEY, 'ssh');
@@ -701,17 +724,6 @@ export default function App() {
     setSshSplit(null);
     setSshSyncInput(false);
     setSshPicker(false);
-    const existing = sshSessions.find((session) => {
-      if (session.host.id === host.id) return true;
-      if (session.kind && session.kind !== 'ssh') return false;
-      return session.host.host === host.host
-        && session.host.port === host.port
-        && session.host.username === host.username;
-    });
-    if (existing) {
-      setActiveSshId(existing.id);
-      return;
-    }
     const id = `ssh-${host.id}-${Date.now()}`;
     setSshSessions((prev) => [...prev, { id, host }]);
     setActiveSshId(id);
@@ -780,22 +792,18 @@ export default function App() {
     }
   };
 
-  const openFolderConnection = async (connection: FolderConnection, newTab = false) => {
+  const openFolderConnection = async (connection: FolderConnection, newTab = false, reconnect = false) => {
     if (!newTab) {
-      const connectionAddress = folderConnectionAddress(connection);
-      const existing = sshSessions.find((session) => {
-        if (session.sourceConnectionId === connection.id) return true;
-        // 兼容旧版本或旧会话没有 sourceConnectionId 的情况，按连接类型和地址兜底匹配。
-        const sessionKind = session.kind
-          ?? (session.options?.vnc ? 'vnc' : session.options?.telnet ? 'telnet' : session.options?.serial ? 'serial' : session.options?.tunnel ? 'tunnel' : undefined);
-        if (sessionKind !== connection.kind) return false;
-        return folderConnectionAddress({
-          kind: connection.kind,
-          host: session.host,
-          options: session.options ?? {},
-        }) === connectionAddress;
-      });
+      if (!reconnect && openingFolderIds.current.has(connection.id)) return;
+      openingFolderIds.current.delete(connection.id);
+      openingFolderIds.current.add(connection.id);
+      window.setTimeout(() => openingFolderIds.current.delete(connection.id), 1200);
+      const matches = findFolderSessions(connection);
+      const existing = matches[0];
       if (existing) {
+        if (reconnect) {
+          setSshSessions((prev) => prev.filter((session) => !matches.some((match) => match.id === session.id)));
+        } else {
         if (!existing.sourceConnectionId) {
           setSshSessions((prev) => prev.map((session) => (
             session.id === existing.id ? { ...session, sourceConnectionId: connection.id } : session
@@ -810,6 +818,7 @@ export default function App() {
         setActiveSshId(existing.id);
         setSshMaximized(false);
         return;
+        }
       }
     }
     if (connection.kind === 'vnc' && connection.options.vnc?.savePassword) {
@@ -902,6 +911,27 @@ export default function App() {
       return `${options.tunnel?.username ?? connection.host.username}@${options.tunnel?.host ?? connection.host.host}:${options.tunnel?.port ?? connection.host.port}`;
     }
     return `${connection.host.host}:${connection.host.port}`;
+  };
+  const findSshSessions = (host: SshHost) => sshSessions.filter((session) => {
+    if (session.host.id === host.id) return true;
+    if (session.kind && session.kind !== 'ssh') return false;
+    return session.host.host === host.host
+      && session.host.port === host.port
+      && session.host.username === host.username;
+  });
+  const findFolderSessions = (connection: FolderConnection) => {
+    const connectionAddress = folderConnectionAddress(connection);
+    return sshSessions.filter((session) => {
+      if (session.sourceConnectionId === connection.id) return true;
+      const sessionKind = session.kind
+        ?? (session.options?.vnc ? 'vnc' : session.options?.telnet ? 'telnet' : session.options?.serial ? 'serial' : session.options?.tunnel ? 'tunnel' : undefined);
+      if (sessionKind !== connection.kind) return false;
+      return folderConnectionAddress({
+        kind: connection.kind,
+        host: session.host,
+        options: session.options ?? {},
+      }) === connectionAddress;
+    });
   };
 
   // 记住每个集群上次的视图与命名空间。
@@ -1388,6 +1418,7 @@ export default function App() {
       onAdd={() => setSshDialog({})}
       onEdit={(host) => setSshDialog({ host })}
       onConnect={(host) => openSshSession(host)}
+      onReconnect={(host) => openSshSession(host, true)}
         onRemove={removeSshHost}
         onContextMenu={openHostContextMenu}
         onToggleFavorite={(host) => void toggleSshFavorite(host)}
@@ -1561,6 +1592,10 @@ export default function App() {
                 className={`nav-item ssh-host-item ${draggingHostId === host.id ? 'dragging' : ''}`}
                 title={`${host.username}@${host.host}:${host.port}（可拖动到文件夹）`}
                 onClick={() => openSshSession(host)}
+                onDoubleClick={(event) => {
+                  event.preventDefault();
+                  if (findSshSessions(host).length) openSshSession(host, true);
+                }}
                 onContextMenu={(event) => openHostContextMenu(event, host)}
               >
                 <AssetIcon kind="auto" host={host} size={18} />
@@ -1575,6 +1610,10 @@ export default function App() {
                 tabIndex={0}
                 title={connection.host.name}
                 onClick={() => void openFolderConnection(connection)}
+                onDoubleClick={(event) => {
+                  event.preventDefault();
+                  if (findFolderSessions(connection).length) void openFolderConnection(connection, false, true);
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
@@ -1864,6 +1903,10 @@ export default function App() {
                       key={`favorite-${host.id}`}
                       className="nav-item ssh-host-item asset-quick-host"
                       onClick={() => openSshSession(host)}
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        if (findSshSessions(host).length) openSshSession(host, true);
+                      }}
                       onContextMenu={(event) => openHostContextMenu(event, host)}
                     >
                       <AssetIcon kind="auto" host={host} size={18} />
@@ -1876,6 +1919,10 @@ export default function App() {
                       key={`favorite-${connection.id}`}
                       className="nav-item ssh-host-item asset-quick-host"
                       onClick={() => void openFolderConnection(connection)}
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        if (findFolderSessions(connection).length) void openFolderConnection(connection, false, true);
+                      }}
                       onContextMenu={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -1899,6 +1946,10 @@ export default function App() {
                       key={`recent-${host.id}`}
                       className="nav-item ssh-host-item asset-quick-host"
                       onClick={() => openSshSession(host)}
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        if (findSshSessions(host).length) openSshSession(host, true);
+                      }}
                       onContextMenu={(event) => openHostContextMenu(event, host)}
                     >
                       <AssetIcon kind="auto" host={host} size={18} />

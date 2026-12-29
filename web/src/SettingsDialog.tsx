@@ -414,7 +414,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
           <section className="setting-section" id="settings-about" hidden={activeSection !== 'settings-about'}>
             <h3>关于</h3>
             <div className="setting-row">
-              <div className="setting-label">运维工作台 1.2.5</div>
+              <div className="setting-label">运维工作台 1.2.6</div>
               <div className="setting-hint">桌面版内置本地服务；地址与凭据只在本机内存，集群路径登记保存在 ~/.k8s-console/clusters.json</div>
             </div>
             <div className="setting-row">

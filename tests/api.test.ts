@@ -438,7 +438,7 @@ test('manages SSH hosts without needing a K8s cluster', async () => {
   const add = await fetch(`${base}/api/ssh/hosts`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'mgmt', host: '192.168.11.190', port: 22, username: 'root', auth: 'password', group: '生产' }),
+    body: JSON.stringify({ name: 'mgmt', host: '127.0.0.1', port: 22, username: 'root', auth: 'password', group: '生产' }),
   });
   assert.equal(add.status, 200);
   const created = ((await add.json()) as any).host;
@@ -479,14 +479,14 @@ test('manages SSH hosts without needing a K8s cluster', async () => {
   const missingKey = await fetch(`${base}/api/ssh/hosts`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: created.id, name: 'mgmt', host: '192.168.11.190', port: 22, username: 'root', auth: 'key' }),
+    body: JSON.stringify({ id: created.id, name: 'mgmt', host: '127.0.0.1', port: 22, username: 'root', auth: 'key' }),
   });
   assert.equal(missingKey.status, 400);
 
   const update = await fetch(`${base}/api/ssh/hosts`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: created.id, name: 'mgmt-2', host: '192.168.11.190', port: 2222, username: 'admin', auth: 'password' }),
+    body: JSON.stringify({ id: created.id, name: 'mgmt-2', host: '127.0.0.1', port: 2222, username: 'admin', auth: 'password' }),
   });
   assert.equal(update.status, 200);
   const updated = ((await update.json()) as any).host;
