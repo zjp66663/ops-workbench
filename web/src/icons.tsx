@@ -256,6 +256,13 @@ const P: Record<string, ReactNode> = {
       <path d="M9 4v16" />
     </>
   ),
+  folderPlus: (
+    <>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2" />
+      <path d="M3 7v10a2 2 0 0 0 2 2h8" />
+      <path d="M16 14v6M13 17h6" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16, className }: { name: string; size?: number; className?: string }) {

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type UpdateInfo } from '../../api';
-import { Icon } from '../../icons';
 
 function openExternal(url: string) {
   const desktop = (window as any).desktop as { openExternal?: (target: string) => Promise<boolean> } | undefined;
@@ -62,8 +61,7 @@ export function UpdateCenter() {
           if (!info) void check(true);
         }}
       >
-        <Icon name="download" size={14} />
-        {badge && <span className="update-badge" />}
+        {badge && info?.latestVersion ? `版本更新 v${info.latestVersion}` : '版本更新'}
       </button>
       {open && (
         <div className="update-pop" role="dialog" aria-label="应用更新">

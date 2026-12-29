@@ -44,7 +44,7 @@
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.4.exe
+OpsWorkbench-Setup-1.2.5.exe
 ```
 
 说明：
@@ -120,23 +120,23 @@ OpsWorkbench-Setup-1.2.4.exe
 
 使用前请在「连接」模块添加一台可通过 SSH 登录并安装 libvirt 的 Linux 主机，保存登录凭据后回到 KVM 工作区选择该主机。
 
-### 本地文件搜索（Everything）
+### 本地文件搜索
 
-新增独立的 **搜索** 工作区，集成 voidtools Everything 的本地索引和命令行工具 `es.exe`：
+独立的 **搜索** 工作区使用应用内置的本地文件索引，不依赖外部搜索程序：
 
-- 支持 Everything 原生搜索语法：`ext:pdf`、`ext:exe;dll`、`path:D:\VMs`、`size:>100mb`、`content:关键词`
+- 后台扫描本地磁盘和用户目录，建立文件名、目录、大小和修改时间索引
+- 支持 `ext:pdf`、`ext:exe;dll`、`path:D:\VMs`、`size:>100mb`、`/ad` 等筛选语法
+- 支持文件名、目录、扩展名和路径关键词搜索
 - 支持限定目录和返回数量
-- 结果展示文件/目录、大小、修改时间
 - 支持打开文件、在资源管理器中定位、复制完整路径
-- Everything 未运行时可在页面中一键启动
-- 应用会优先检测桌面和常见安装目录中的 Everything；也支持环境变量指定路径
-- 安装包内置 Everything 便携版与 `es.exe`，不需要单独安装 Everything 或 CLI
+- 索引在后台建立，可在页面中查看状态和手动重建
+- 索引文件保存在 `~/.k8s-console/local-search-index.json`
 
 可选环境变量：
 
 ```text
-K8S_CONSOLE_EVERYTHING_EXE   指定 Everything.exe 路径
-K8S_CONSOLE_EVERYTHING_ES    指定 es.exe 路径
+K8S_CONSOLE_SEARCH_ROOTS      指定索引根目录，Windows 使用分号分隔
+K8S_CONSOLE_LOCAL_INDEX_FILE  指定索引文件路径
 ```
 
 ---
@@ -187,7 +187,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.4.exe
+dist-installer/OpsWorkbench-Setup-1.2.5.exe
 ```
 
 ---
@@ -201,7 +201,7 @@ dist-installer/OpsWorkbench-Setup-1.2.4.exe
 - **连接**：本地终端、SSH 主机、Telnet、串口、VNC、SSH 隧道
 - **K8s**：集群管理、资源浏览器、集群概览、Helm 发布、安全中心
 - **KVM**：通过 SSH 管理远端 libvirt/QEMU 虚拟机
-- **搜索**：通过 Everything 索引查找 Windows 本地文件
+- **搜索**：通过应用内置索引查找本地文件
 
 ### 新建连接
 

@@ -24,6 +24,8 @@ export interface TerminalSessionRecord {
   kind?: TerminalSessionKind;
   host: SshHost;
   options?: TerminalSessionOptions;
+  /** 来自文件夹连接的会话，用于“打开”时复用现有标签。 */
+  sourceConnectionId?: string;
 }
 
 export interface TerminalWorkspaceState {

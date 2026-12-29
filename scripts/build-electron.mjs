@@ -118,15 +118,6 @@ try {
   copyFileSync(join(root, 'electron', 'preload.cjs'), join(ourApp, 'preload.cjs'));
   copyFileSync(join(root, 'electron', 'icon.png'), join(ourApp, 'icon.png'));
   copyFileSync(join(root, 'build', 'server.cjs'), join(ourApp, 'server.cjs'));
-  // Everything CLI：本地快速搜索由它负责查询 Everything 索引。
-  const everythingCli = join(root, 'tools', 'everything', 'es.exe');
-  const everythingExe = join(root, 'tools', 'everything', 'Everything.exe');
-  if (existsSync(everythingCli) || existsSync(everythingExe)) {
-    const everythingDir = join(ourApp, 'tools', 'everything');
-    mkdirSync(everythingDir, { recursive: true });
-    if (existsSync(everythingCli)) copyFileSync(everythingCli, join(everythingDir, 'es.exe'));
-    if (existsSync(everythingExe)) copyFileSync(everythingExe, join(everythingDir, 'Everything.exe'));
-  }
   // node-pty 是本地终端所需的原生模块，必须保持外部依赖随应用一起分发；
   // 只保留 Windows x64 预编译文件，去掉调试符号以减小体积。
   const nodePtySrc = join(nodeModules, 'node-pty');
@@ -182,7 +173,7 @@ try {
   }
   writeFileSync(
     join(ourApp, 'package.json'),
-    JSON.stringify({ name: 'ops-workbench', productName: '运维工作台', version: '1.2.4', private: true, main: 'main.cjs' }, null, 2),
+    JSON.stringify({ name: 'ops-workbench', productName: '运维工作台', version: '1.2.5', private: true, main: 'main.cjs' }, null, 2),
     'utf8',
   );
   // 启动器：清掉可能存在的 ELECTRON_RUN_AS_NODE 环境变量后再启动窗口版

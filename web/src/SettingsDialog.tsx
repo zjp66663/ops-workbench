@@ -3,6 +3,7 @@ import { api, type AccessResult } from './api';
 import type { Settings } from './settings';
 import { APP_THEMES, DEFAULT_SETTINGS, resolvedTheme } from './settings';
 import { TERMINAL_THEME_OPTIONS, resolveTerminalTheme } from './features/terminal/appearance';
+import { AiSettingsSection } from './features/ai/AiSettingsSection';
 
 interface Props {
   settings: Settings;
@@ -21,12 +22,13 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
     { id: 'settings-startup', label: '启动与刷新' },
     { id: 'settings-logs', label: '日志与 Shell' },
     { id: 'settings-terminal', label: '终端外观' },
+    { id: 'settings-ai', label: 'AI 助手' },
     { id: 'settings-diagnostics', label: '权限诊断' },
     { id: 'settings-about', label: '关于' },
   ];
   const jumpTo = (id: string) => {
     setActiveSection(id);
-    document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    document.querySelector('.settings-body')?.scrollTo({ top: 0 });
   };
   const terminalPreviewTheme = resolveTerminalTheme(settings.terminalTheme, resolvedTheme(settings.theme));
 
@@ -63,7 +65,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             ))}
           </nav>
           <div className="settings-body">
-          <section className="setting-section" id="settings-appearance">
+          <section className="setting-section" id="settings-appearance" hidden={activeSection !== 'settings-appearance'}>
             <h3>外观</h3>
             <div className="setting-row theme-row">
               <div>
@@ -103,7 +105,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             </div>
           </section>
 
-          <section className="setting-section" id="settings-startup">
+          <section className="setting-section" id="settings-startup" hidden={activeSection !== 'settings-startup'}>
             <h3>启动与刷新</h3>
             <div className="setting-row">
               <div>
@@ -128,7 +130,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             </div>
           </section>
 
-          <section className="setting-section" id="settings-logs">
+          <section className="setting-section" id="settings-logs" hidden={activeSection !== 'settings-logs'}>
             <h3>日志与终端</h3>
             <div className="setting-row">
               <div>
@@ -180,7 +182,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             </div>
           </section>
 
-          <section className="setting-section" id="settings-terminal">
+          <section className="setting-section" id="settings-terminal" hidden={activeSection !== 'settings-terminal'}>
             <h3>终端外观</h3>
             <div
               className="terminal-preview"
@@ -205,7 +207,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
               </div>
               <div>
                 <span style={{ color: terminalPreviewTheme.yellow ?? terminalPreviewTheme.foreground }}>ready</span>
-                {'  '}Everything is under control.
+                {'  '}System is under control.
               </div>
             </div>
 
@@ -378,7 +380,9 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             </div>
           </section>
 
-          <section className="setting-section" id="settings-diagnostics">
+          <AiSettingsSection hidden={activeSection !== 'settings-ai'} />
+
+          <section className="setting-section" id="settings-diagnostics" hidden={activeSection !== 'settings-diagnostics'}>
             <h3>权限诊断</h3>
             <div className="setting-row">
               <div>
@@ -407,10 +411,10 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
             )}
           </section>
 
-          <section className="setting-section" id="settings-about">
+          <section className="setting-section" id="settings-about" hidden={activeSection !== 'settings-about'}>
             <h3>关于</h3>
             <div className="setting-row">
-              <div className="setting-label">运维工作台 1.2.4</div>
+              <div className="setting-label">运维工作台 1.2.5</div>
               <div className="setting-hint">桌面版内置本地服务；地址与凭据只在本机内存，集群路径登记保存在 ~/.k8s-console/clusters.json</div>
             </div>
             <div className="setting-row">

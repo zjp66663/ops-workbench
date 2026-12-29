@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, type AiConfig, type AiToolCall, type AiChatMessage } from './api';
-import { AiConfigDialog } from './AiConfigDialog';
 import { analyzeCommand, isInteractiveCommand } from './aiPolicy';
 import { copyText } from './clipboard';
 
@@ -164,7 +163,6 @@ function AiMarkdown({
 
 export function AiPanel({ getContext, execCommand, hostName, username }: Props) {
   const [config, setConfig] = useState<AiConfig | null>(null);
-  const [configOpen, setConfigOpen] = useState(false);
   const [configErr, setConfigErr] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -189,6 +187,17 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
     return () => {
       alive = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const onConfigUpdated = (event: Event) => {
+      const next = (event as CustomEvent<AiConfig>).detail;
+      if (!next) return;
+      setConfig(next);
+      setConfigErr('');
+    };
+    window.addEventListener('k8s-console-ai-config-updated', onConfigUpdated);
+    return () => window.removeEventListener('k8s-console-ai-config-updated', onConfigUpdated);
   }, []);
 
   useEffect(() => {
@@ -497,7 +506,7 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
         <span className="ai-title">AI 助手</span>
         {config && !unconfigured && <span className={`ai-mode-pill ${aiMode}`}>{modeText}</span>}
         {config?.model && <span className="ai-model" title={config.model}>{config.model}</span>}
-        <button className="btn tiny" title="AI 模型设置" onClick={() => setConfigOpen(true)}>设置</button>
+        <span className="ai-config-hint" title="AI 模型设置位于全局设置中">设置 → AI 助手</span>
       </div>
 
       {config && !unconfigured && (
@@ -528,8 +537,7 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
       {config && unconfigured ? (
         <div className="ai-empty">
           <div>还没有配置 AI 模型</div>
-          <div className="muted">填写 OpenAI 兼容的 API 地址、模型名称和 API Key 后，AI 可以读取当前终端输出并给出排查建议。</div>
-          <button className="btn primary" onClick={() => setConfigOpen(true)}>配置 AI 模型</button>
+          <div className="muted">请在“设置 → AI 助手”中填写 OpenAI 兼容的 API 地址、模型名称和 API Key；配置后 AI 可以读取当前终端输出并给出排查建议。</div>
         </div>
       ) : config ? (
         <>
@@ -625,24 +633,13 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
           </div>
           <div className="ai-foot">
             <span className="ai-foot-model" title={config.baseUrl}>{providerLabel(config.baseUrl)}: {config.model}</span>
-            <button className="ai-foot-link" onClick={() => setConfigOpen(true)}>更换模型</button>
+            <span className="ai-foot-hint">设置 → AI 助手</span>
           </div>
         </>
       ) : (
         <div className="ai-empty muted">{configErr ? 'AI 配置加载失败' : '正在加载 AI 配置…'}</div>
       )}
 
-      {configOpen && config && (
-        <AiConfigDialog
-          config={config}
-          onClose={() => setConfigOpen(false)}
-          onSaved={(saved) => {
-            setConfig(saved);
-            setConfigOpen(false);
-            setConfigErr('');
-          }}
-        />
-      )}
     </div>
   );
 }

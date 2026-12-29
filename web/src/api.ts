@@ -158,12 +158,14 @@ export interface KvmConvertJob {
   updatedAt: string;
 }
 
-export interface EverythingStatus {
+export interface LocalSearchStatus {
   supported: boolean;
   running: boolean;
-  esPath: string;
-  everythingPath: string;
-  version?: string;
+  indexing: boolean;
+  indexedCount: number;
+  roots: string[];
+  indexFile: string;
+  indexUpdatedAt: string | null;
   error?: string;
 }
 
@@ -264,10 +266,10 @@ export const api = {
   portForwards: () => request<{ items: PortForwardInfo[] }>('/api/portforward'),
   helmReleases: () => request<{ items: HelmRelease[]; error?: string }>('/api/helm/releases'),
   securityScan: () => request<{ findings: SecurityFinding[] }>('/api/security/scan'),
-  localSearchStatus: () => request<EverythingStatus>('/api/local-search/status'),
-  startEverything: () => request<EverythingStatus>('/api/local-search/start', { method: 'POST' }),
+  localSearchStatus: () => request<LocalSearchStatus>('/api/local-search/status'),
+  startLocalSearchIndex: () => request<LocalSearchStatus>('/api/local-search/start', { method: 'POST' }),
   localSearch: (query: string, limit = 100, path = '') =>
-      request<{ results: LocalSearchResult[]; count: number; query: string; source: 'everything' }>(
+      request<{ results: LocalSearchResult[]; count: number; query: string; source: 'native' }>(
         `/api/local-search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}&path=${encodeURIComponent(path)}`,
       ),
     kvmVms: (hostId: string) =>

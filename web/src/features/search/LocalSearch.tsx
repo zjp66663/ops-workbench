@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type EverythingStatus, type LocalSearchResult } from '../../api';
+import { api, type LocalSearchResult, type LocalSearchStatus } from '../../api';
 import { copyText } from '../../clipboard';
 import { Icon } from '../../icons';
 import { PageHeader } from '../../components/PageHeader';
@@ -17,7 +17,7 @@ function formatDate(value: string): string {
 }
 
 export function LocalSearch() {
-  const [status, setStatus] = useState<EverythingStatus | null>(null);
+  const [status, setStatus] = useState<LocalSearchStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [query, setQuery] = useState('');
@@ -54,6 +54,14 @@ export function LocalSearch() {
   }, []);
 
   useEffect(() => {
+    if (!status?.indexing) return;
+    const timer = window.setInterval(() => {
+      void refreshStatus();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [status?.indexing]);
+
+  useEffect(() => {
     try {
       localStorage.setItem('k8s-console-local-search-recent', JSON.stringify(recentQueries.slice(0, 8)));
     } catch {
@@ -61,11 +69,11 @@ export function LocalSearch() {
     }
   }, [recentQueries]);
 
-  const startEverything = async () => {
+  const startLocalIndex = async () => {
     setStarting(true);
     setError('');
     try {
-      const next = await api.startEverything();
+      const next = await api.startLocalSearchIndex();
       setStatus(next);
     } catch (err: any) {
       setError(err?.message ?? String(err));
@@ -121,20 +129,29 @@ export function LocalSearch() {
     if (!ok) setError('复制路径失败。');
   };
 
-  const statusOk = Boolean(status?.supported && status.running);
+  const statusOk = Boolean(status?.supported && status.indexedCount > 0 && !status.indexing);
+  const indexLabel = statusLoading
+    ? '读取状态'
+    : !status
+      ? '状态未知'
+      : status.indexing
+        ? `建立索引中 · ${status.indexedCount}`
+        : status.indexedCount > 0
+          ? `已索引 ${status.indexedCount} 个条目`
+          : '尚未建立索引';
 
   return (
     <div className="search-page">
       <div className="search-layout">
         <aside className="search-sidebar">
           <div className="search-sidebar-head">
-            <div className="eyebrow">EVERYTHING INDEX</div>
+            <div className="eyebrow">LOCAL INDEX</div>
             <b>本地文件搜索</b>
           </div>
           <div className="search-sidebar-section">
             <span className="search-sidebar-label">索引状态</span>
-            <span className={`pill ${statusOk ? 'ok' : status?.supported ? 'warn' : 'bad'}`}>
-              {statusLoading ? '检测中' : statusOk ? '已连接' : status?.supported ? '未运行' : '缺少组件'}
+            <span className={`pill ${statusOk ? 'ok' : status?.indexing ? 'warn' : 'bad'}`}>
+              {indexLabel}
             </span>
           </div>
           <div className="search-sidebar-section">
@@ -159,42 +176,43 @@ export function LocalSearch() {
               </div>
             </div>
           )}
-          <div className="search-sidebar-tip muted">支持 Everything 原生搜索语法，输入后按 Enter 查询。</div>
+          <div className="search-sidebar-tip muted">支持文件名、扩展名、路径、大小和目录筛选。</div>
         </aside>
         <div className="search-main">
           <PageHeader
-            eyebrow="LOCAL FILE SEARCH / EVERYTHING"
+            eyebrow="LOCAL FILE SEARCH"
             title="本地文件搜索"
-            description="使用 Everything 的本地索引，快速查找文件、目录、扩展名和路径。"
+            description="使用应用内置本地索引，快速查找文件、目录、扩展名和路径。"
             actions={
               <>
-                <span className={`pill ${statusOk ? 'ok' : status?.supported ? 'warn' : 'bad'}`}>
-                  {statusLoading ? '检测中' : statusOk ? `已连接${status?.version ? ` · ${status.version}` : ''}` : status?.supported ? 'Everything 未运行' : '未安装搜索组件'}
+                <span className={`pill ${statusOk ? 'ok' : status?.indexing ? 'warn' : 'bad'}`}>
+                  {indexLabel}
                 </span>
                 <button className="btn" onClick={() => void refreshStatus()} disabled={statusLoading}>
-                  <Icon name="refresh" size={14} /> 重新检测
+                  <Icon name="refresh" size={14} /> 刷新状态
                 </button>
               </>
             }
           />
           <div className="page-body">
       {error && <div className="banner error-text search-error">{error}</div>}
+      {!statusLoading && status?.indexing && (
+        <div className="banner search-indexing-banner">
+          本地索引正在建立，已扫描 {status.indexedCount.toLocaleString()} 个条目，当前搜索结果可能不完整。
+        </div>
+      )}
 
-      {!statusLoading && status && !statusOk && (
+      {!statusLoading && status && !statusOk && !status.indexing && (
         <div className="search-status-card">
           <div>
-            <b>{status.supported ? 'Everything 还没有运行' : '没有找到 Everything CLI'}</b>
+            <b>本地索引还没有建立</b>
             <p className="muted">
-              {status.supported
-                ? `检测到 Everything：${status.everythingPath || '未自动找到'}。启动后即可使用本地索引搜索结果。`
-                : '应用包内缺少 tools/everything/es.exe，请重新安装完整版本。'}
+              将扫描 {status.roots.join('、') || '用户目录'}，扫描过程中终端和 K8s 功能不受影响。
             </p>
           </div>
-          {status.supported && (
-            <button className="btn primary" onClick={() => void startEverything()} disabled={starting}>
-              {starting ? '启动中…' : '启动 Everything'}
-            </button>
-          )}
+          <button className="btn primary" onClick={() => void startLocalIndex()} disabled={starting}>
+            {starting ? '启动中…' : '开始索引'}
+          </button>
         </div>
       )}
 
@@ -236,17 +254,21 @@ export function LocalSearch() {
           </label>
         </div>
         <div className="search-tip muted">
-          支持的 Everything 语法：<code>ext:pdf</code>、<code>ext:exe;dll</code>、<code>path:D:\VMs</code>、<code>content:关键词</code>
+          支持：<code>ext:pdf</code>、<code>ext:exe;dll</code>、<code>path:D:\VMs</code>、<code>size:&gt;100mb</code>、<code>/ad</code>
         </div>
       </section>
 
-      {loading && <div className="search-loading">正在查询 Everything 索引…</div>}
+      {loading && <div className="search-loading">正在查询本地索引…</div>}
 
       {!loading && searched && !error && results.length === 0 && (
         <div className="search-empty">
           <Icon name="search" size={26} />
-          <b>没有找到匹配的文件</b>
-          <span className="muted">尝试缩短关键词，或检查“限定目录”是否正确。</span>
+          <b>{status?.indexing ? '索引还在建立中' : '没有找到匹配的文件'}</b>
+          <span className="muted">
+            {status?.indexing
+              ? `已扫描 ${status.indexedCount.toLocaleString()} 个条目，扫描完成后请重新搜索。`
+              : '尝试缩短关键词，或检查“限定目录”是否正确。'}
+          </span>
         </div>
       )}
 
@@ -299,7 +321,7 @@ export function LocalSearch() {
         <div className="search-hints">
           <div><b>示例</b><span className="muted">查找日志：<code>ext:log</code></span></div>
           <div><b>目录</b><span className="muted">/ad 只看文件夹，例如 <code>/ad ext:"" path:D:\VMs</code></span></div>
-          <div><b>大小</b><span className="muted">使用 Everything 语法筛选，例如 <code>size:&gt;100mb</code></span></div>
+          <div><b>大小</b><span className="muted">按大小筛选，例如 <code>size:&gt;100mb</code></span></div>
         </div>
       )}
       </div>

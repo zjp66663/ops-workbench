@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import appIcon from './assets/app-icon.png';
+import { UpdateCenter } from './features/update/UpdateCenter';
 
 interface DesktopBridge {
   minimize: () => void;
@@ -40,6 +41,7 @@ export function TitleBar() {
         <span>运维工作台</span>
       </div>
       <div className="titlebar-drag" />
+      <UpdateCenter />
       <button className="titlebar-btn" title="最小化" aria-label="最小化" onClick={() => desktop.minimize()}>
         <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5.5h8" stroke="currentColor" strokeWidth="1.2" /></svg>
       </button>

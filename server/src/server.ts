@@ -52,7 +52,7 @@ import {
   updateKvmConfig,
 } from './kvm.ts';
 import { handleKvmVncWebSocket } from './kvmvnc.ts';
-import { getEverythingStatus, searchEverything, startEverything } from './everything.ts';
+import { getLocalSearchStatus, searchLocalIndex, startLocalSearchIndex } from './localSearch.ts';
 import { checkForUpdate } from './update.ts';
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -654,18 +654,18 @@ async function handleApi(
   }
 
   if (method === 'GET' && path === '/api/local-search/status') {
-    return sendJson(res, 200, await getEverythingStatus());
+    return sendJson(res, 200, await getLocalSearchStatus());
   }
 
   if (method === 'POST' && path === '/api/local-search/start') {
-    return sendJson(res, 200, await startEverything());
+    return sendJson(res, 200, await startLocalSearchIndex());
   }
 
   if (method === 'GET' && path === '/api/local-search') {
     const query = q.get('q') ?? '';
     const limit = Number(q.get('limit')) || 100;
     const pathFilter = q.get('path') ?? '';
-    return sendJson(res, 200, await searchEverything(query, limit, pathFilter));
+    return sendJson(res, 200, await searchLocalIndex(query, limit, pathFilter));
   }
 
   if (method === 'GET' && path === '/api/update/check') {

@@ -19,9 +19,12 @@ type Status = 'connecting' | 'connected' | 'disconnected' | 'error';
 
 export function VncPanel({ host, port, password, visible = true, onClose, wsUrl, title, subtitle }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const rfbRef = useRef<any>(null);
   const [status, setStatus] = useState<Status>('connecting');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [credentialPrompt, setCredentialPrompt] = useState(false);
+  const [credentialValue, setCredentialValue] = useState('');
 
   useEffect(() => {
     const target = containerRef.current;
@@ -30,11 +33,13 @@ export function VncPanel({ host, port, password, visible = true, onClose, wsUrl,
     let disposed = false;
     setStatus('connecting');
     setError('');
+    setCredentialPrompt(false);
+    setCredentialValue('');
     try {
-      rfb = new RFB(target, wsUrl ?? api.vncWsUrl(host, port), {
-        credentials: { password: password ?? '' },
-        shared: true,
-      });
+      const rfbOptions: any = { shared: true };
+      if (password !== undefined && password !== '') rfbOptions.credentials = { password };
+      rfb = new RFB(target, wsUrl ?? api.vncWsUrl(host, port), rfbOptions);
+      rfbRef.current = rfb;
       rfb.scaleViewport = true;
       rfb.resizeSession = true;
       rfb.background = '#000000';
@@ -49,8 +54,8 @@ export function VncPanel({ host, port, password, visible = true, onClose, wsUrl,
       });
       rfb.addEventListener('credentialsrequired', () => {
         if (disposed) return;
-        const value = window.prompt('VNC 需要密码：');
-        if (value !== null) rfb?.sendCredentials({ password: value });
+        setCredentialPrompt(true);
+        setError('');
       });
       rfb.addEventListener('securityfailure', (event: any) => {
         if (!disposed) {
@@ -64,6 +69,7 @@ export function VncPanel({ host, port, password, visible = true, onClose, wsUrl,
     }
     return () => {
       disposed = true;
+      rfbRef.current = null;
       try {
         rfb?.disconnect();
       } catch {
@@ -106,6 +112,39 @@ export function VncPanel({ host, port, password, visible = true, onClose, wsUrl,
       </header>
       {error && <div className="ssh-error error-text">{error}</div>}
       <div className="vnc-container" ref={containerRef} />
+      {credentialPrompt && (
+        <div className="vnc-auth-prompt" role="dialog" aria-label="VNC 认证">
+          <div className="vnc-auth-card">
+            <h3>VNC 需要密码</h3>
+            <p className="muted">请输入该虚拟机的 VNC 密码。</p>
+            <input
+              className="field"
+              type="password"
+              autoFocus
+              autoComplete="off"
+              value={credentialValue}
+              onChange={(event) => setCredentialValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  rfbRef.current?.sendCredentials({ password: credentialValue });
+                  setCredentialPrompt(false);
+                }
+              }}
+            />
+            <div className="vnc-auth-actions">
+              <button
+                className="btn primary"
+                onClick={() => {
+                  rfbRef.current?.sendCredentials({ password: credentialValue });
+                  setCredentialPrompt(false);
+                }}
+              >
+                连接
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

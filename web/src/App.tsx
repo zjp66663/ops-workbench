@@ -27,7 +27,7 @@ import {
   type TerminalSessionOptions,
   type TerminalSessionRecord,
 } from './features/terminal/persistence';
-import { folderConnectionsStore, type FolderConnection } from './features/terminal/folderConnections';
+import { dedupeFolderConnections, folderConnectionsStore, type FolderConnection } from './features/terminal/folderConnections';
 import { copyText, downloadText } from './clipboard';
 import { PromptHost, promptText } from './PromptDialog';
 import { applySettings, loadClusterState, loadSettings, resolvedTheme, saveClusterState, saveSettings, type Settings } from './settings';
@@ -57,8 +57,8 @@ const PortForwardManager = lazy(() => import('./features/port-forward/PortForwar
 const HelmReleases = lazy(() => import('./features/helm/HelmReleases').then((module) => ({ default: module.HelmReleases })));
 const SecurityCenter = lazy(() => import('./features/security/SecurityCenter').then((module) => ({ default: module.SecurityCenter })));
 const HostDetailPanel = lazy(() => import('./features/assets/HostDetailPanel').then((module) => ({ default: module.HostDetailPanel })));
+const FolderConnectionDetailPanel = lazy(() => import('./features/assets/FolderConnectionDetailPanel').then((module) => ({ default: module.FolderConnectionDetailPanel })));
 const TransferTaskCenter = lazy(() => import('./features/sftp/TransferTaskCenter').then((module) => ({ default: module.TransferTaskCenter })));
-const UpdateCenter = lazy(() => import('./features/update/UpdateCenter').then((module) => ({ default: module.UpdateCenter })));
 
 const CATEGORY_LABEL: Record<string, string> = {
   workloads: '工作负载',
@@ -144,7 +144,7 @@ function ModeSwitch({ mode, onSwitch }: { mode: AppMode; onSwitch: (mode: AppMod
     { key: 'ssh', label: '连接', title: 'SSH / 终端连接模块', icon: 'terminal' },
     { key: 'k8s', label: 'K8s', title: 'K8s 集群模块', icon: 'cluster' },
     { key: 'kvm', label: 'KVM', title: 'KVM 虚拟机管理', icon: 'services' },
-    { key: 'search', label: '搜索', title: '本地文件搜索（Everything）', icon: 'search' },
+    { key: 'search', label: '搜索', title: '本地文件搜索', icon: 'search' },
   ];
   return (
     <div className="mode-switch" role="tablist" aria-label="功能模块">
@@ -209,9 +209,6 @@ function AppHeader({
         <Suspense fallback={<span className="task-center-fallback" />}>
           <TransferTaskCenter />
         </Suspense>
-        <Suspense fallback={<span className="task-center-fallback" />}>
-          <UpdateCenter />
-        </Suspense>
         <button className="icon-btn" title="命令面板 (Ctrl+K)" aria-label="命令面板" onClick={onOpenPalette}>
           <Icon name="search" size={14} />
         </button>
@@ -272,7 +269,7 @@ export default function App() {
   const [backupOpen, setBackupOpen] = useState(false);
   const [sshHosts, setSshHosts] = useState<SshHost[]>([]);
   const [sshFolders, setSshFolders] = useState<string[]>([]);
-  const [folderConnections, setFolderConnections] = useState<FolderConnection[]>(() => folderConnectionsStore.read());
+  const [folderConnections, setFolderConnections] = useState<FolderConnection[]>(() => dedupeFolderConnections(folderConnectionsStore.read()));
   const [collapsedSshFolders, setCollapsedSshFolders] = useState<Set<string>>(new Set());
   const [draggingHostId, setDraggingHostId] = useState<string | null>(null);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
@@ -297,6 +294,7 @@ export default function App() {
   const [sshFolderMenu, setSshFolderMenu] = useState<{ x: number; y: number; folder: string } | null>(null);
   const [sshHostMenu, setSshHostMenu] = useState<{ x: number; y: number; host: SshHost } | null>(null);
   const [sshDetailHostId, setSshDetailHostId] = useState<string | null>(null);
+  const [folderDetailConnectionId, setFolderDetailConnectionId] = useState<string | null>(null);
   const [folderConnectionMenu, setFolderConnectionMenu] = useState<{ x: number; y: number; connection: FolderConnection } | null>(null);
   const [connectionDialog, setConnectionDialog] = useState<{
     kind: 'telnet' | 'serial' | 'vnc' | 'tunnel';
@@ -703,7 +701,13 @@ export default function App() {
     setSshSplit(null);
     setSshSyncInput(false);
     setSshPicker(false);
-    const existing = sshSessions.find((s) => s.host.id === host.id);
+    const existing = sshSessions.find((session) => {
+      if (session.host.id === host.id) return true;
+      if (session.kind && session.kind !== 'ssh') return false;
+      return session.host.host === host.host
+        && session.host.port === host.port
+        && session.host.username === host.username;
+    });
     if (existing) {
       setActiveSshId(existing.id);
       return;
@@ -748,6 +752,7 @@ export default function App() {
     host: SshHost,
     options: TerminalSessionOptions,
     folder?: string,
+    sourceConnectionId?: string,
   ) => {
     setMode('ssh');
     localStorage.setItem(MODE_KEY, 'ssh');
@@ -756,7 +761,7 @@ export default function App() {
     setSshSplit(null);
     setSshSyncInput(false);
     const id = `${kind}-${Date.now()}`;
-    setSshSessions((prev) => [...prev, { id, host, kind, options }]);
+    setSshSessions((prev) => [...prev, { id, host, kind, options, ...(sourceConnectionId ? { sourceConnectionId } : {}) }]);
     setActiveSshId(id);
     setSshMaximized(false);
     if (folder) {
@@ -775,7 +780,38 @@ export default function App() {
     }
   };
 
-  const openFolderConnection = async (connection: FolderConnection) => {
+  const openFolderConnection = async (connection: FolderConnection, newTab = false) => {
+    if (!newTab) {
+      const connectionAddress = folderConnectionAddress(connection);
+      const existing = sshSessions.find((session) => {
+        if (session.sourceConnectionId === connection.id) return true;
+        // 兼容旧版本或旧会话没有 sourceConnectionId 的情况，按连接类型和地址兜底匹配。
+        const sessionKind = session.kind
+          ?? (session.options?.vnc ? 'vnc' : session.options?.telnet ? 'telnet' : session.options?.serial ? 'serial' : session.options?.tunnel ? 'tunnel' : undefined);
+        if (sessionKind !== connection.kind) return false;
+        return folderConnectionAddress({
+          kind: connection.kind,
+          host: session.host,
+          options: session.options ?? {},
+        }) === connectionAddress;
+      });
+      if (existing) {
+        if (!existing.sourceConnectionId) {
+          setSshSessions((prev) => prev.map((session) => (
+            session.id === existing.id ? { ...session, sourceConnectionId: connection.id } : session
+          )));
+        }
+        setMode('ssh');
+        localStorage.setItem(MODE_KEY, 'ssh');
+        setView('__ssh');
+        setSshPicker(false);
+        setSshSplit(null);
+        setSshSyncInput(false);
+        setActiveSshId(existing.id);
+        setSshMaximized(false);
+        return;
+      }
+    }
     if (connection.kind === 'vnc' && connection.options.vnc?.savePassword) {
       let password = connection.options.vnc.password;
       try {
@@ -787,7 +823,7 @@ export default function App() {
       openCustomSession('vnc', connection.host, {
         ...connection.options,
         vnc: { ...connection.options.vnc, password },
-      });
+      }, undefined, connection.id);
       return;
     }
     if (connection.kind === 'tunnel' && connection.options?.tunnel) {
@@ -797,10 +833,21 @@ export default function App() {
       openCustomSession('tunnel', connection.host, {
         ...connection.options,
         tunnel: { ...tunnel, password },
-      });
+      }, undefined, connection.id);
       return;
     }
-    openCustomSession(connection.kind, connection.host, connection.options);
+    openCustomSession(connection.kind, connection.host, connection.options, undefined, connection.id);
+  };
+
+  const folderConnectionIconKind = (connection: FolderConnection) =>
+    connection.kind === 'vnc' ? 'monitor' : connection.kind === 'serial' ? 'serial' : connection.kind === 'tunnel' ? 'network' : 'server';
+
+  const toggleFolderFavorite = (connection: FolderConnection) => {
+    const nextFavorite = !connection.favorite;
+    setFolderConnections((prev) => prev.map((item) => (
+      item.id === connection.id ? { ...item, favorite: nextFavorite } : item
+    )));
+    toast('ok', nextFavorite ? `已收藏「${connection.host.name}」` : `已取消收藏「${connection.host.name}」`);
   };
 
   const editFolderConnection = async (connection: FolderConnection) => {
@@ -846,7 +893,7 @@ export default function App() {
     )));
     toast('ok', `已更新连接「${host.name}」`);
   };
-  const folderConnectionAddress = (connection: FolderConnection) => {
+  const folderConnectionAddress = (connection: Pick<FolderConnection, 'kind' | 'host' | 'options'>) => {
     const options = connection.options;
     if (connection.kind === 'vnc') return `${options.vnc?.host ?? connection.host.host}:${options.vnc?.port ?? connection.host.port}`;
     if (connection.kind === 'telnet') return `${options.telnet?.host ?? connection.host.host}:${options.telnet?.port ?? connection.host.port}`;
@@ -1351,11 +1398,13 @@ export default function App() {
 
   const sshFolderTree = buildSshFolderTree(sshFolders, sshHosts, folderConnections, sshQuery);
   const sshFavoriteHosts = sshHosts.filter((host) => host.favorite);
+  const favoriteFolderConnections = folderConnections.filter((connection) => connection.favorite);
   const sshRecentHosts = sshHosts
     .filter((host) => host.lastConnectedAt && !host.favorite)
     .sort((a, b) => new Date(b.lastConnectedAt ?? 0).getTime() - new Date(a.lastConnectedAt ?? 0).getTime())
     .slice(0, 5);
   const sshDetailHost = sshDetailHostId ? sshHosts.find((host) => host.id === sshDetailHostId) ?? null : null;
+  const folderDetailConnection = folderDetailConnectionId ? folderConnections.find((connection) => connection.id === folderDetailConnectionId) ?? null : null;
 
   const toggleSshFolder = (key: string) => {
     setCollapsedSshFolders((prev) => {
@@ -1535,19 +1584,20 @@ export default function App() {
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
-                          setFolderConnectionMenu({ ...clampMenuPosition(event.clientX, event.clientY, 220, 240), connection });
+            setFolderConnectionMenu({ ...clampMenuPosition(event.clientX, event.clientY, 230, 320), connection });
                 }}
               >
                 <AssetIcon
-                  kind={connection.kind === 'vnc' ? 'monitor' : connection.kind === 'serial' ? 'serial' : connection.kind === 'tunnel' ? 'network' : 'server'}
+                  kind={folderConnectionIconKind(connection)}
                   host={connection.host}
                   size={18}
                 />
                 <span>{connection.host.name}</span>
+                {connection.favorite && <StarIcon size={12} filled />}
                 <button
                   className="ssh-folder-act"
-                  title="从文件夹移除"
-                  aria-label={`从文件夹移除 ${connection.host.name}`}
+                  title="删除连接"
+                  aria-label={`删除连接 ${connection.host.name}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     removeFolderConnection(connection.id);
@@ -1760,9 +1810,43 @@ export default function App() {
         <nav className="nav">
           {isSshMode ? (
             <div className="nav-group ssh-nav">
-                  <div className="nav-title ssh-nav-title">
-              <span>连接</span>
-                    <button className="nav-title-add" title="新建文件夹" aria-label="新建文件夹" onClick={() => void addSshFolder()}>＋</button>
+                  <div className="ssh-quick-bar">
+                    <button
+                      className={`ssh-quick-btn ${sshSessions.length > 0 && !sshPicker ? '' : 'active'}`}
+                      title="全部主机"
+                      aria-label="全部主机"
+                      onClick={() => {
+                        setSshPicker(true);
+                        setSshMaximized(false);
+                        setView('__ssh');
+                        void loadSshHosts();
+                      }}
+                    >
+                      <Icon name="overview" size={15} />
+                    </button>
+                    <button
+                      className={`ssh-quick-btn ${sshSessions.some((s) => s.kind === 'local' && s.id === activeSshId) ? 'active' : ''}`}
+                      title="打开本机 PowerShell 终端"
+                      aria-label="本地终端"
+                      onClick={openLocalTerminal}
+                    >
+                      <Icon name="terminal" size={15} />
+                    </button>
+                    <button
+                      className="ssh-quick-btn"
+                      title="新建 Telnet / 串口 / VNC 连接"
+                      aria-label="新建连接"
+                      onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setNewSessionMenu(clampMenuPosition(rect.right + 6, rect.bottom + 4, 190, 260));
+                      }}
+                    >
+                      <Icon name="plus" size={15} />
+                    </button>
+                    <span className="ssh-quick-spacer" />
+                    <button className="nav-title-add" title="新建文件夹" aria-label="新建文件夹" onClick={() => void addSshFolder()}>
+                      <Icon name="folderPlus" size={15} />
+                    </button>
                   </div>
                   <input
                     className="side-search"
@@ -1770,41 +1854,10 @@ export default function App() {
                     value={sshQuery}
                     onChange={(e) => setSshQuery(e.target.value)}
                   />
-                  <button
-                className={`nav-item ${sshSessions.length > 0 && !sshPicker ? '' : 'active'}`}
-                onClick={() => {
-                  setSshPicker(true);
-                  setSshMaximized(false);
-                  setView('__ssh');
-                  void loadSshHosts();
-                }}
-              >
-                <Icon name="terminal" size={15} />
-                <span>全部主机</span>
-              </button>
-              <button
-                className={`nav-item ${sshSessions.some((s) => s.kind === 'local' && s.id === activeSshId) ? 'active' : ''}`}
-                onClick={openLocalTerminal}
-                title="打开本机 PowerShell 终端"
-              >
-                <Icon name="terminal" size={15} />
-                <span>本地终端</span>
-              </button>
-              <button
-                className="nav-item"
-                title="新建 Telnet / 串口 / VNC 连接"
-                onClick={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setNewSessionMenu(clampMenuPosition(rect.right + 6, rect.top, 190, 260));
-                }}
-              >
-                <Icon name="plus" size={15} />
-                <span>新建连接</span>
-              </button>
-              {sshFavoriteHosts.length > 0 && (
+              {(sshFavoriteHosts.length > 0 || favoriteFolderConnections.length > 0) && (
                 <div className="asset-quick-section">
                   <div className="asset-quick-heading">
-                    <span>收藏</span><span>{sshFavoriteHosts.length}</span>
+                    <span>收藏</span><span>{sshFavoriteHosts.length + favoriteFolderConnections.length}</span>
                   </div>
                   {sshFavoriteHosts.map((host) => (
                     <button
@@ -1815,6 +1868,22 @@ export default function App() {
                     >
                       <AssetIcon kind="auto" host={host} size={18} />
                       <span>{host.name}</span>
+                      <StarIcon size={13} filled />
+                    </button>
+                  ))}
+                  {favoriteFolderConnections.map((connection) => (
+                    <button
+                      key={`favorite-${connection.id}`}
+                      className="nav-item ssh-host-item asset-quick-host"
+                      onClick={() => void openFolderConnection(connection)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setFolderConnectionMenu({ ...clampMenuPosition(event.clientX, event.clientY, 230, 320), connection });
+                      }}
+                    >
+                      <AssetIcon kind={folderConnectionIconKind(connection)} host={connection.host} size={18} />
+                      <span>{connection.host.name}</span>
                       <StarIcon size={13} filled />
                     </button>
                   ))}
@@ -2515,7 +2584,7 @@ export default function App() {
               openSshSession(host);
             }}
           >
-            <Icon name="terminal" size={14} /> 连接
+            <Icon name="terminal" size={14} /> 打开
           </button>
           <button
             onClick={() => {
@@ -2558,7 +2627,7 @@ export default function App() {
               void copyText(`${host.username}@${host.host}:${host.port}`).then((ok) => toast(ok ? 'ok' : 'err', ok ? '已复制 Host' : '复制失败'));
             }}
           >
-            <Icon name="copy" size={14} /> 复制 Host
+            <Icon name="copy" size={14} /> 复制连接地址
           </button>
           {sshHostMenu.host.group && (
             <button
@@ -2597,7 +2666,43 @@ export default function App() {
               openFolderConnection(connection);
             }}
           >
-            <Icon name="terminal" size={14} /> 打开连接
+              <Icon name="terminal" size={14} /> 打开
+            </button>
+            <button
+              onClick={() => {
+                const connection = folderConnectionMenu.connection;
+                setFolderConnectionMenu(null);
+                void openFolderConnection(connection, true);
+              }}
+            >
+              <Icon name="terminal" size={14} /> 在新标签页打开
+          </button>
+          <button
+            onClick={() => {
+              const connection = folderConnectionMenu.connection;
+              setFolderConnectionMenu(null);
+              setFolderDetailConnectionId(connection.id);
+            }}
+          >
+            <Icon name="overview" size={14} /> 资产详情
+          </button>
+          <button
+            onClick={() => {
+              const connection = folderConnectionMenu.connection;
+              setFolderConnectionMenu(null);
+              toggleFolderFavorite(connection);
+            }}
+          >
+            <StarIcon size={14} filled={Boolean(folderConnectionMenu.connection.favorite)} /> {folderConnectionMenu.connection.favorite ? '取消收藏' : '收藏'}
+          </button>
+          <button
+            onClick={() => {
+              const connection = folderConnectionMenu.connection;
+              setFolderConnectionMenu(null);
+              void editFolderConnection(connection);
+            }}
+          >
+            <Icon name="edit" size={14} /> 编辑
           </button>
           <button
             onClick={() => {
@@ -2618,15 +2723,6 @@ export default function App() {
             <Icon name="plus" size={14} /> 在当前文件夹新建连接
           </button>
           <button
-            onClick={() => {
-              const connection = folderConnectionMenu.connection;
-              setFolderConnectionMenu(null);
-              void editFolderConnection(connection);
-            }}
-          >
-            <Icon name="edit" size={14} /> 编辑连接
-          </button>
-          <button
             className="danger-text"
             onClick={() => {
               const connection = folderConnectionMenu.connection;
@@ -2634,7 +2730,7 @@ export default function App() {
               removeFolderConnection(connection.id);
             }}
           >
-            <Icon name="trash" size={14} /> 从文件夹移除
+              <Icon name="trash" size={14} /> 删除
           </button>
         </div>
       )}
@@ -2734,6 +2830,27 @@ export default function App() {
               setSshDialog({ host });
             }}
             onToggleFavorite={() => void toggleSshFavorite(sshDetailHost)}
+          />
+        </Suspense>
+      )}
+
+      {folderDetailConnection && (
+        <Suspense fallback={null}>
+          <FolderConnectionDetailPanel
+            connection={folderDetailConnection}
+            address={folderConnectionAddress(folderDetailConnection)}
+            onClose={() => setFolderDetailConnectionId(null)}
+            onOpen={() => {
+              const connection = folderDetailConnection;
+              setFolderDetailConnectionId(null);
+              void openFolderConnection(connection);
+            }}
+            onEdit={() => {
+              const connection = folderDetailConnection;
+              setFolderDetailConnectionId(null);
+              void editFolderConnection(connection);
+            }}
+            onToggleFavorite={() => toggleFolderFavorite(folderDetailConnection)}
           />
         </Suspense>
       )}
