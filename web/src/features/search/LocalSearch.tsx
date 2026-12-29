@@ -125,22 +125,6 @@ export function LocalSearch() {
 
   return (
     <div className="search-page">
-      <PageHeader
-        eyebrow="LOCAL FILE SEARCH / EVERYTHING"
-        title="本地文件搜索"
-        description="使用 Everything 的本地索引，快速查找文件、目录、扩展名和路径。"
-        actions={
-          <>
-          <span className={`pill ${statusOk ? 'ok' : status?.supported ? 'warn' : 'bad'}`}>
-            {statusLoading ? '检测中' : statusOk ? `已连接${status?.version ? ` · ${status.version}` : ''}` : status?.supported ? 'Everything 未运行' : '未安装搜索组件'}
-          </span>
-          <button className="btn" onClick={() => void refreshStatus()} disabled={statusLoading}>
-            <Icon name="refresh" size={14} /> 重新检测
-          </button>
-          </>
-        }
-      />
-
       <div className="search-layout">
         <aside className="search-sidebar">
           <div className="search-sidebar-head">
@@ -177,7 +161,23 @@ export function LocalSearch() {
           )}
           <div className="search-sidebar-tip muted">支持 Everything 原生搜索语法，输入后按 Enter 查询。</div>
         </aside>
-        <div className="page-body">
+        <div className="search-main">
+          <PageHeader
+            eyebrow="LOCAL FILE SEARCH / EVERYTHING"
+            title="本地文件搜索"
+            description="使用 Everything 的本地索引，快速查找文件、目录、扩展名和路径。"
+            actions={
+              <>
+                <span className={`pill ${statusOk ? 'ok' : status?.supported ? 'warn' : 'bad'}`}>
+                  {statusLoading ? '检测中' : statusOk ? `已连接${status?.version ? ` · ${status.version}` : ''}` : status?.supported ? 'Everything 未运行' : '未安装搜索组件'}
+                </span>
+                <button className="btn" onClick={() => void refreshStatus()} disabled={statusLoading}>
+                  <Icon name="refresh" size={14} /> 重新检测
+                </button>
+              </>
+            }
+          />
+          <div className="page-body">
       {error && <div className="banner error-text search-error">{error}</div>}
 
       {!statusLoading && status && !statusOk && (
@@ -302,6 +302,7 @@ export function LocalSearch() {
           <div><b>大小</b><span className="muted">使用 Everything 语法筛选，例如 <code>size:&gt;100mb</code></span></div>
         </div>
       )}
+      </div>
       </div>
       </div>
     </div>

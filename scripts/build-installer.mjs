@@ -13,13 +13,13 @@ function run(args) {
   execFileSync(node, args, { cwd: root, stdio: 'inherit' });
 }
 
-// 1) 生成最新桌面版（dist-electron/K8sConsole）
+// 1) 生成最新桌面版（dist-electron/OpsWorkbench）
 if (!existsSync(join(root, 'node_modules', 'electron', 'dist', 'electron.exe'))) {
   run([join(root, 'node_modules', 'electron', 'install.js')]);
 }
 run([join(root, 'scripts', 'build-electron.mjs')]);
 
-const packApp = join(root, 'dist-electron', 'K8sConsole', 'resources', 'app');
+const packApp = join(root, 'dist-electron', 'OpsWorkbench', 'resources', 'app');
 if (!existsSync(join(packApp, 'server.cjs'))) throw new Error('未找到 build-electron 产物：resources/app/server.cjs');
 
 // 2) 准备 electron-builder 的应用目录（干净的 package.json，不带开发依赖）
@@ -38,7 +38,7 @@ const packTools = join(packApp, 'tools');
 if (existsSync(packTools)) {
   cpSync(packTools, join(appDir, 'tools'), { recursive: true, dereference: true });
 }
-const version = '1.2.3';
+const version = '1.2.4';
 writeFileSync(
   join(appDir, 'package.json'),
   JSON.stringify(
@@ -80,6 +80,7 @@ const config = {
   win: {
     target: [{ target: 'nsis', arch: ['x64'] }],
     icon,
+    executableName: 'OpsWorkbench',
     artifactName: 'OpsWorkbench-Setup-${version}.exe',
   },
   nsis: {

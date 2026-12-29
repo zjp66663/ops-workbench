@@ -369,7 +369,8 @@ export function ServerSidePanel({
   loading: boolean;
   onOpen: () => void;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  // 默认收起监控侧栏，把宽度优先留给终端；点击窄条可展开服务器指标。
+  const [collapsed, setCollapsed] = useState(true);
 
   if (collapsed) {
     return (

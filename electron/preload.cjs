@@ -15,4 +15,5 @@ contextBridge.exposeInMainWorld('desktop', {
   clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),
   openPath: (path) => ipcRenderer.invoke('file:open-path', path),
   showItemInFolder: (path) => ipcRenderer.invoke('file:show-in-folder', path),
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
 });

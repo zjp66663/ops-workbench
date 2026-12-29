@@ -1,6 +1,6 @@
 <div align="center">
 
-# Ops Workbench
+# Ops Workbench / 运维工作台
 
 **Kubernetes 控制台 × 多协议连接与终端工作台**
 
@@ -18,7 +18,7 @@
 
 ## 简介
 
-Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像 Kubernetes IDE 一样管理多集群资源，也能像 SSH 工具一样管理主机、终端、文件传输、隧道和网络设备。
+运维工作台是一个面向日常运维场景的桌面工作台。它既能像 Kubernetes IDE 一样管理多集群资源，也能像 SSH 工具一样管理主机、终端、文件传输、隧道和网络设备。
 
 项目采用 **Electron + React + Node.js/TypeScript** 构建，内置本地服务。安装后双击即可使用，不依赖浏览器；同时保留服务端模式，方便在开发机或远程环境中通过浏览器使用。
 
@@ -28,6 +28,7 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 - **多协议连接**：本地终端、SSH、SFTP、SSH 隧道、Telnet、串口、VNC
 - **资产管理**：收藏、最近连接、标签、备注和资产详情抽屉；嵌套资产文件夹与类型图标
 - **快捷命令**：支持 `{{host}}`、`{{username}}`、`{{port}}`、`{{folder}}` 变量模板
+- **应用更新**：顶部更新入口自动检查 GitHub Release，显示版本说明、发布页和安装包下载
 - **运维效率**：命令面板、工作区标签、底部 Dock、服务器信息侧栏、端口转发管理
 - **现代化界面**：深色 / 浅色主题、紧凑模式、响应式布局、可持久化的布局与偏好
 - **原生体验**：真正 PTY 本地终端、Electron safeStorage 凭据加密、Windows 安装包
@@ -43,7 +44,7 @@ Ops Workbench 是一个面向日常运维场景的桌面工作台。它既能像
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.3.exe
+OpsWorkbench-Setup-1.2.4.exe
 ```
 
 说明：
@@ -92,12 +93,12 @@ OpsWorkbench-Setup-1.2.3.exe
 ### 终端与运维体验
 
 - **真正的 PTY**：本地终端通过 node-pty/ConPTY 提供原生交互体验
-- **服务器信息面板**：SSH 终端左侧实时展示 CPU、内存、磁盘、上传/下载速率；点击打开服务器概览，查看 CPU 核心、内存/Swap、磁盘、网络、系统与运行时间
+- **服务器信息面板**：SSH 终端左侧可展开的监控条实时展示 CPU、内存、磁盘、上传/下载速率；点击打开服务器概览，查看 CPU 核心、内存/Swap、磁盘、网络、系统与运行时间
 - **底部 Dock**：终端与端口转发共享底部 Dock，可拖动高度、最大化和持久化状态
-- **终端外观**：本地、SSH、容器终端独立于应用主题的配色方案、字体、字号、行高、字符间距、光标样式与闪烁、回滚行数；SSH 终端“更多操作”里可直接打开终端外观设置
+- **终端外观**：默认经典黑底白字，本地、SSH、容器终端可独立选择配色方案、字体、字号、行高、字符间距、光标样式与闪烁、回滚行数；支持关键词、IP、URL、MAC、数值和 Shell 脚本语法高亮
 - **AI 排障助手**：支持 OpenAI 兼容 Chat Completions 接口，可通过当前 SSH 会话执行命令并分析输出
 - **权限诊断**：检查当前 kubeconfig 对命名空间、节点、Pod、CRD 的访问能力
-- **主题与密度**：深色 / 浅色 / 跟随系统；紧凑模式和普通模式
+- **主题与密度**：明亮 / 暖纸 / 石墨金 / 深海蓝 / 松林绿 / 跟随系统；紧凑模式和普通模式
 
 > **提示**：AI 排障助手默认具有较高命令执行权限，请只在可信环境使用，并自行控制是否开启自动执行。
 
@@ -172,10 +173,10 @@ pnpm build:desktop
 产物：
 
 ```text
-dist-electron/K8sConsole/K8sConsole.exe
+dist-electron/OpsWorkbench/OpsWorkbench.exe
 ```
 
-整个 `K8sConsole` 文件夹可以直接拷贝到其他 Windows 机器使用。
+整个 `OpsWorkbench` 文件夹可以直接拷贝到其他 Windows 机器使用。
 
 ### 构建安装包
 
@@ -186,7 +187,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.3.exe
+dist-installer/OpsWorkbench-Setup-1.2.4.exe
 ```
 
 ---
@@ -232,6 +233,10 @@ SSH 会话连接成功后，终端左侧会显示服务器信息面板：
 ---
 
 ## 架构
+
+布局架构的开源参考和当前落地说明见 [docs/layout-architecture.md](docs/layout-architecture.md)。
+
+终端语法高亮的开源参考、token 分类和限制说明见 [docs/terminal-highlighting.md](docs/terminal-highlighting.md)。
 
 ```mermaid
 flowchart LR

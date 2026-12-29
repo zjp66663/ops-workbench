@@ -53,6 +53,7 @@ import {
 } from './kvm.ts';
 import { handleKvmVncWebSocket } from './kvmvnc.ts';
 import { getEverythingStatus, searchEverything, startEverything } from './everything.ts';
+import { checkForUpdate } from './update.ts';
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -667,6 +668,14 @@ async function handleApi(
     return sendJson(res, 200, await searchEverything(query, limit, pathFilter));
   }
 
+  if (method === 'GET' && path === '/api/update/check') {
+    try {
+      return sendJson(res, 200, await checkForUpdate(q.get('force') === '1'));
+    } catch (err: any) {
+      throw new HttpError(502, errorMessage(err));
+    }
+  }
+
   if (method === 'GET' && path === '/api/security/scan') {
     const findings: any[] = [];
     const add = (
@@ -1131,7 +1140,7 @@ function serveStatic(res: ServerResponse, webDir: string, pathname: string): voi
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(
-      `<h1>k8s-console</h1><p>缺少前端构建产物。请运行 <code>npm run web:build</code>（或用 <code>npm run web:dev</code> 启动 Vite 开发服务器），然后刷新页面。</p>`,
+      `<h1>运维工作台</h1><p>缺少前端构建产物。请运行 <code>npm run web:build</code>（或用 <code>npm run web:dev</code> 启动 Vite 开发服务器），然后刷新页面。</p>`,
     );
     return;
   }

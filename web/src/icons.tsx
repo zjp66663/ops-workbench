@@ -250,6 +250,12 @@ const P: Record<string, ReactNode> = {
       <path d="M4 7h15M15 3l4 4-4 4M20 17H5M9 13l-4 4 4 4" />
     </>
   ),
+  panelLeft: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16, className }: { name: string; size?: number; className?: string }) {

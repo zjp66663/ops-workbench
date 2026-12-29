@@ -240,8 +240,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
                   onChange={(e) => update({ terminalFontFamily: e.target.value })}
                 />
                 <datalist id="terminal-font-suggestions">
-                  <option value="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" />
-                  <option value="Cascadia Mono, Consolas, monospace" />
+                  <option value='Cascadia Mono, Consolas, "Courier New", monospace' />
                   <option value="Consolas, monospace" />
                   <option value="JetBrains Mono, Consolas, monospace" />
                   <option value="Fira Code, Consolas, monospace" />
@@ -363,6 +362,20 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
                 />
               </div>
             </div>
+
+            <div className="setting-row">
+              <div>
+                <div className="setting-label">语法高亮</div>
+                <div className="setting-hint">高亮 error / warning / success、IP、URL、MAC 和带单位数值</div>
+              </div>
+              <div className="setting-control">
+                <input
+                  type="checkbox"
+                  checked={settings.terminalHighlight}
+                  onChange={(e) => update({ terminalHighlight: e.target.checked })}
+                />
+              </div>
+            </div>
           </section>
 
           <section className="setting-section" id="settings-diagnostics">
@@ -397,7 +410,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
           <section className="setting-section" id="settings-about">
             <h3>关于</h3>
             <div className="setting-row">
-              <div className="setting-label">运维工作台 1.2.3</div>
+              <div className="setting-label">运维工作台 1.2.4</div>
               <div className="setting-hint">桌面版内置本地服务；地址与凭据只在本机内存，集群路径登记保存在 ~/.k8s-console/clusters.json</div>
             </div>
             <div className="setting-row">

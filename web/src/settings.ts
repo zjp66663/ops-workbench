@@ -1,4 +1,4 @@
-export type TerminalThemeId = 'app' | 'midnight' | 'campbell' | 'dracula' | 'solarized-dark' | 'solarized-light';
+export type TerminalThemeId = 'classic' | 'app' | 'midnight' | 'campbell' | 'dracula' | 'solarized-dark' | 'solarized-light';
 export type AppThemeId = 'white' | 'light' | 'dark' | 'blue' | 'forest' | 'system';
 
 export const APP_THEMES: { value: AppThemeId; label: string; hint: string }[] = [
@@ -21,6 +21,7 @@ export interface TerminalAppearance {
   cursorStyle: TerminalCursorStyle;
   cursorBlink: boolean;
   scrollback: number;
+  highlight: boolean;
 }
 
 export interface Settings {
@@ -54,6 +55,8 @@ export interface Settings {
   terminalCursorBlink: boolean;
   /** 终端保留的历史行数 */
   terminalScrollback: number;
+  /** 终端关键词 / IP / 数值语法高亮 */
+  terminalHighlight: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -65,13 +68,14 @@ export const DEFAULT_SETTINGS: Settings = {
   logsTail: 300,
   shell: '/bin/sh',
   terminalFontSize: 13,
-  terminalTheme: 'app',
-  terminalFontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  terminalTheme: 'classic',
+  terminalFontFamily: 'Cascadia Mono, Consolas, "Courier New", monospace',
   terminalLineHeight: 1.2,
   terminalLetterSpacing: 0,
   terminalCursorStyle: 'block',
   terminalCursorBlink: true,
   terminalScrollback: 5000,
+  terminalHighlight: true,
 };
 
 const KEY = 'k8s-console-settings';
@@ -80,10 +84,11 @@ export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
     const themeSchema = localStorage.getItem('k8s-console-theme-schema');
+    const terminalScheme = localStorage.getItem('k8s-console-terminal-scheme');
+    const needsTerminalMigration = terminalScheme !== '2';
     if (!raw) {
       // 兼容早期版本只保存主题的情况
       const legacy = localStorage.getItem('k8s-console-theme');
-      if (themeSchema !== '2') localStorage.setItem('k8s-console-theme-schema', '2');
       return legacy === 'light' ? { ...DEFAULT_SETTINGS, theme: 'light' } : { ...DEFAULT_SETTINGS };
     }
     const parsed = JSON.parse(raw);
@@ -91,7 +96,6 @@ export function loadSettings(): Settings {
     if (['white', 'light', 'dark', 'blue', 'forest', 'system'].includes(parsed?.theme)) merged.theme = parsed.theme as AppThemeId;
     // 旧版本默认是石墨深色；新版首次加载把旧的默认深色迁移为明亮白底。
     if (themeSchema !== '2' && merged.theme === 'dark') merged.theme = 'white';
-    if (themeSchema !== '2') localStorage.setItem('k8s-console-theme-schema', '2');
     if (typeof parsed?.compact === 'boolean') merged.compact = parsed.compact;
     if (parsed?.defaultView === 'overview' || parsed?.defaultView === 'pods') merged.defaultView = parsed.defaultView;
     if (typeof parsed?.liveRefresh === 'boolean') merged.liveRefresh = parsed.liveRefresh;
@@ -101,9 +105,10 @@ export function loadSettings(): Settings {
     if (Number.isInteger(parsed?.terminalFontSize) && parsed.terminalFontSize >= 9 && parsed.terminalFontSize <= 28) {
       merged.terminalFontSize = parsed.terminalFontSize;
     }
-    if (['app', 'midnight', 'campbell', 'dracula', 'solarized-dark', 'solarized-light'].includes(parsed?.terminalTheme)) {
+    if (['classic', 'app', 'midnight', 'campbell', 'dracula', 'solarized-dark', 'solarized-light'].includes(parsed?.terminalTheme)) {
       merged.terminalTheme = parsed.terminalTheme as TerminalThemeId;
     }
+    if (needsTerminalMigration && merged.terminalTheme === 'app') merged.terminalTheme = 'classic';
     if (typeof parsed?.terminalFontFamily === 'string' && parsed.terminalFontFamily.trim()) {
       merged.terminalFontFamily = parsed.terminalFontFamily.trim();
     }
@@ -120,6 +125,7 @@ export function loadSettings(): Settings {
     if (Number.isInteger(parsed?.terminalScrollback) && parsed.terminalScrollback >= 100 && parsed.terminalScrollback <= 100000) {
       merged.terminalScrollback = parsed.terminalScrollback;
     }
+    if (typeof parsed?.terminalHighlight === 'boolean') merged.terminalHighlight = parsed.terminalHighlight;
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -128,6 +134,8 @@ export function loadSettings(): Settings {
 
 export function saveSettings(settings: Settings): void {
   try {
+    localStorage.setItem('k8s-console-theme-schema', '2');
+    localStorage.setItem('k8s-console-terminal-scheme', '2');
     localStorage.setItem(KEY, JSON.stringify(settings));
   } catch {
     /* ignore */

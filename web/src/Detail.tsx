@@ -8,6 +8,7 @@ import { resolvedTheme, type Settings, type TerminalAppearance } from './setting
 import { copyText, downloadText } from './clipboard';
 import { promptText } from './PromptDialog';
 import { resolveTerminalTheme, terminalAppearanceFromSettings } from './features/terminal/appearance';
+import { TerminalHighlighter } from './features/terminal/highlight';
 import {
   age,
   podRestarts,
@@ -637,6 +638,7 @@ function TerminalView({
   const hostRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const highlighterRef = useRef<TerminalHighlighter | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -655,6 +657,7 @@ function TerminalView({
       cursorBlink: appearance.cursorBlink,
       theme: resolveTerminalTheme(appearance.theme, theme),
       scrollback: appearance.scrollback,
+      allowProposedApi: true,
       convertEol: true,
     });
     const fit = new FitAddon();
@@ -663,6 +666,10 @@ function TerminalView({
     termRef.current = term;
     term.open(host);
     fit.fit();
+    const terminalTheme = resolveTerminalTheme(appearance.theme, theme);
+    const highlighter = new TerminalHighlighter(term);
+    highlighterRef.current = highlighter;
+    highlighter.update(appearance.highlight, terminalTheme.background ?? '#000000');
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const container = object.spec?.containers?.[0]?.name ?? '';
@@ -688,6 +695,8 @@ function TerminalView({
       window.removeEventListener('resize', onResize);
       dataDisposable.dispose();
       ws.close();
+      highlighter.dispose();
+      highlighterRef.current = null;
       term.dispose();
       fitRef.current = null;
       termRef.current = null;
@@ -705,6 +714,10 @@ function TerminalView({
     term.options.cursorStyle = appearance.cursorStyle;
     term.options.cursorBlink = appearance.cursorBlink;
     term.options.scrollback = appearance.scrollback;
+    highlighterRef.current?.update(
+      appearance.highlight,
+      resolveTerminalTheme(appearance.theme, theme).background ?? '#000000',
+    );
     try {
       fitRef.current?.fit();
     } catch {
@@ -718,12 +731,19 @@ function TerminalView({
     appearance.cursorStyle,
     appearance.cursorBlink,
     appearance.scrollback,
+    appearance.highlight,
+    appearance.theme,
+    theme,
   ]);
 
   return (
     <div className="terminal-pane">
       {error && <p className="error-text">{error}</p>}
-      <div className="terminal-host" ref={hostRef} />
+      <div
+        className="terminal-host"
+        ref={hostRef}
+        style={{ backgroundColor: resolveTerminalTheme(appearance.theme, theme).background }}
+      />
     </div>
   );
 }

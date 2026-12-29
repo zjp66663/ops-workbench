@@ -8,6 +8,7 @@ import { fallbackTerminalAppearance, resolveTerminalTheme } from './appearance';
 import type { TerminalAppearance } from '../../settings';
 import { matchCommandHistory, TerminalCommandCapture, useCommandHistory } from './commandHistory';
 import { TerminalHistoryPopup } from './TerminalHistoryPopup';
+import { TerminalHighlighter } from './highlight';
 
 interface Props {
   visible?: boolean;
@@ -23,12 +24,14 @@ type Status = 'connecting' | 'ready' | 'closed' | 'error';
 
 export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dark', fontSize = 13, appearance: appearanceProp, onToggleFullscreen, onClose }: Props) {
   const appearance = appearanceProp ?? fallbackTerminalAppearance(fontSize);
+  const terminalVisualTheme = resolveTerminalTheme(appearance.theme, theme);
   const [status, setStatus] = useState<Status>('connecting');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [terminalInput, setTerminalInput] = useState('');
   const hostElRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const highlighterRef = useRef<TerminalHighlighter | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const readyRef = useRef(false);
@@ -79,6 +82,7 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
       cursorBlink: appearance.cursorBlink,
       theme: resolveTerminalTheme(appearance.theme, theme),
       scrollback: appearance.scrollback,
+      allowProposedApi: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -90,6 +94,10 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
     }
     termRef.current = term;
     fitRef.current = fit;
+    const terminalTheme = resolveTerminalTheme(appearance.theme, theme);
+    const highlighter = new TerminalHighlighter(term);
+    highlighterRef.current = highlighter;
+    highlighter.update(appearance.highlight, terminalTheme.background ?? '#000000');
     const sub = term.onData((data) => {
       if (data === '\t' && suggestionsRef.current.length) {
         const choice = suggestionsRef.current[0];
@@ -120,6 +128,8 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
     return () => {
       observer.disconnect();
       sub.dispose();
+      highlighter.dispose();
+      highlighterRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -193,7 +203,11 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
 
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = resolveTerminalTheme(appearance.theme, theme);
-  }, [appearance.theme, theme]);
+    highlighterRef.current?.update(
+      appearance.highlight,
+      resolveTerminalTheme(appearance.theme, theme).background ?? '#000000',
+    );
+  }, [appearance.theme, appearance.highlight, theme]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -304,9 +318,9 @@ export function LocalTerminal({ visible = true, fullscreen = false, theme = 'dar
       </header>
       {error && <div className="ssh-error error-text">{error}</div>}
       <div className="ssh-body">
-        <div className="ssh-term-host" ref={hostElRef} />
+        <div className="ssh-term-host" ref={hostElRef} style={{ backgroundColor: terminalVisualTheme.background }} />
       </div>
-      <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} bottom={14} />
+      <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} />
     </div>
   );
 }

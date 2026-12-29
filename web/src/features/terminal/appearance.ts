@@ -1,6 +1,29 @@
 import type { ITheme } from '@xterm/xterm';
 import type { Settings, TerminalAppearance, TerminalThemeId } from '../../settings';
 
+const CLASSIC: ITheme = {
+  background: '#000000',
+  foreground: '#f2f2f2',
+  cursor: '#ffffff',
+  selectionBackground: 'rgba(255, 255, 255, 0.24)',
+  black: '#000000',
+  red: '#cd3131',
+  green: '#0dbc79',
+  yellow: '#e5e510',
+  blue: '#2472c8',
+  magenta: '#bc3fbc',
+  cyan: '#11a8cd',
+  white: '#e5e5e5',
+  brightBlack: '#767676',
+  brightRed: '#f14c4c',
+  brightGreen: '#23d18b',
+  brightYellow: '#f5f543',
+  brightBlue: '#3b8eea',
+  brightMagenta: '#d670d6',
+  brightCyan: '#29b8db',
+  brightWhite: '#ffffff',
+};
+
 const APP_DARK: ITheme = {
   background: '#0b0c0e',
   foreground: '#eceae5',
@@ -147,6 +170,7 @@ const SOLARIZED_LIGHT: ITheme = {
 };
 
 export const TERMINAL_THEME_OPTIONS: { value: TerminalThemeId; label: string; hint: string }[] = [
+  { value: 'classic', label: '经典黑底白字', hint: '黑色背景、白色文本、标准 ANSI 配色' },
   { value: 'app', label: '跟随应用', hint: '随全局深色 / 浅色主题变化' },
   { value: 'midnight', label: '午夜蓝', hint: '深蓝底、冷色高亮' },
   { value: 'campbell', label: 'Windows Terminal', hint: '经典 Campbell 配色' },
@@ -156,6 +180,7 @@ export const TERMINAL_THEME_OPTIONS: { value: TerminalThemeId; label: string; hi
 ];
 
 export function resolveTerminalTheme(theme: TerminalThemeId, appTheme: 'dark' | 'light'): ITheme {
+  if (theme === 'classic') return CLASSIC;
   if (theme === 'app') return appTheme === 'light' ? APP_LIGHT : APP_DARK;
   switch (theme) {
     case 'midnight':
@@ -176,25 +201,27 @@ export function resolveTerminalTheme(theme: TerminalThemeId, appTheme: 'dark' | 
 export function terminalAppearanceFromSettings(settings: Settings, appTheme: 'dark' | 'light'): TerminalAppearance {
   return {
     theme: settings.terminalTheme,
-    fontFamily: settings.terminalFontFamily.trim() || 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontFamily: settings.terminalFontFamily.trim() || 'Cascadia Mono, Consolas, "Courier New", monospace',
     fontSize: settings.terminalFontSize,
     lineHeight: settings.terminalLineHeight,
     letterSpacing: settings.terminalLetterSpacing,
     cursorStyle: settings.terminalCursorStyle,
     cursorBlink: settings.terminalCursorBlink,
     scrollback: settings.terminalScrollback,
+    highlight: settings.terminalHighlight,
   };
 }
 
 export function fallbackTerminalAppearance(fontSize = 13): TerminalAppearance {
   return {
-    theme: 'app',
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    theme: 'classic',
+    fontFamily: 'Cascadia Mono, Consolas, "Courier New", monospace',
     fontSize,
     lineHeight: 1.2,
     letterSpacing: 0,
     cursorStyle: 'block',
     cursorBlink: true,
     scrollback: 5000,
+    highlight: true,
   };
 }

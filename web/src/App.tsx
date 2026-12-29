@@ -1,5 +1,5 @@
 import { lazy, Suspense, isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import type { CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { api, type ConnectResult, type Meta, type MetricsResult, type ResourceDef, type SshHost } from './api';
 import { columnsFor } from './columns';
 import { Dashboard } from './Dashboard';
@@ -32,6 +32,16 @@ import { copyText, downloadText } from './clipboard';
 import { PromptHost, promptText } from './PromptDialog';
 import { applySettings, loadClusterState, loadSettings, resolvedTheme, saveClusterState, saveSettings, type Settings } from './settings';
 import { terminalAppearanceFromSettings } from './features/terminal/appearance';
+import appIcon from './assets/app-icon.png';
+import { SidebarResizeHandle } from './components/SidebarResizeHandle';
+import { SplitResizeHandle } from './components/SplitResizeHandle';
+import {
+  SIDEBAR_LIMITS,
+  loadLayoutPreferences,
+  saveLayoutPreferences,
+  type LayoutPreferences,
+  type SidebarKey,
+} from './features/layout/layoutPreferences';
 
 const VncPanel = lazy(() => import('./features/terminal/VncPanel').then((module) => ({ default: module.VncPanel })));
 const KvmManager = lazy(() => import('./features/kvm/KvmManager').then((module) => ({ default: module.KvmManager })));
@@ -48,6 +58,7 @@ const HelmReleases = lazy(() => import('./features/helm/HelmReleases').then((mod
 const SecurityCenter = lazy(() => import('./features/security/SecurityCenter').then((module) => ({ default: module.SecurityCenter })));
 const HostDetailPanel = lazy(() => import('./features/assets/HostDetailPanel').then((module) => ({ default: module.HostDetailPanel })));
 const TransferTaskCenter = lazy(() => import('./features/sftp/TransferTaskCenter').then((module) => ({ default: module.TransferTaskCenter })));
+const UpdateCenter = lazy(() => import('./features/update/UpdateCenter').then((module) => ({ default: module.UpdateCenter })));
 
 const CATEGORY_LABEL: Record<string, string> = {
   workloads: '工作负载',
@@ -161,6 +172,9 @@ function AppHeader({
   onToggleTheme,
   onOpenPalette,
   onOpenSettings,
+  showSidebarToggle,
+  sidebarCollapsed,
+  onToggleSidebar,
 }: {
   mode: AppMode;
   onSwitch: (mode: AppMode) => void;
@@ -168,18 +182,35 @@ function AppHeader({
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onOpenSettings: () => void;
+  showSidebarToggle?: boolean;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
 }) {
   return (
     <header className="app-header">
       <div className="brand">
-        <span className="logo"><Icon name="cluster" size={15} /></span>
+        <span className="logo"><img src={appIcon} alt="" /></span>
         <span className="brand-text">运维<span className="brand-dim"> 工作台</span></span>
       </div>
       <ModeSwitch mode={mode} onSwitch={onSwitch} />
       <div className="app-header-spacer" />
       <div className="app-header-actions">
+        {showSidebarToggle && (
+          <button
+            className={`icon-btn ${sidebarCollapsed ? 'active' : ''}`}
+            title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-pressed={Boolean(sidebarCollapsed)}
+            onClick={onToggleSidebar}
+          >
+            <Icon name="panelLeft" size={14} />
+          </button>
+        )}
         <Suspense fallback={<span className="task-center-fallback" />}>
           <TransferTaskCenter />
+        </Suspense>
+        <Suspense fallback={<span className="task-center-fallback" />}>
+          <UpdateCenter />
         </Suspense>
         <button className="icon-btn" title="命令面板 (Ctrl+K)" aria-label="命令面板" onClick={onOpenPalette}>
           <Icon name="search" size={14} />
@@ -257,9 +288,11 @@ export default function App() {
   });
   const [sshSplit, setSshSplit] = useState<{ id: string; host: SshHost } | null>(null);
   const [sshSplitDir, setSshSplitDir] = useState<'vertical' | 'horizontal'>('vertical');
+  const [sshSplitRatio, setSshSplitRatio] = useState(0.5);
   const [sshSyncInput, setSshSyncInput] = useState(false);
   const [sshPicker, setSshPicker] = useState(false);
   const [sshMaximized, setSshMaximized] = useState(false);
+  const [layoutPrefs, setLayoutPrefs] = useState<LayoutPreferences>(loadLayoutPreferences);
   const [newSessionMenu, setNewSessionMenu] = useState<{ x: number; y: number; folder?: string } | null>(null);
   const [sshFolderMenu, setSshFolderMenu] = useState<{ x: number; y: number; folder: string } | null>(null);
   const [sshHostMenu, setSshHostMenu] = useState<{ x: number; y: number; host: SshHost } | null>(null);
@@ -310,6 +343,10 @@ export default function App() {
     });
     terminalWorkspaceStore.write({ sessions: persistedSessions, activeId: activeSshId });
   }, [sshSessions, activeSshId]);
+
+  useEffect(() => {
+    saveLayoutPreferences(layoutPrefs);
+  }, [layoutPrefs]);
 
   useEffect(() => {
     const persisted = folderConnections.map((connection) => {
@@ -373,6 +410,19 @@ export default function App() {
   const isSshView = view === '__ssh';
   const isSpecialView = isClustersView || isSshView || isHelmView || isSecurityView;
   const isSshMode = mode === 'ssh';
+  const activeSidebarKey: SidebarKey =
+    mode === 'ssh' ? 'sshSidebar' : mode === 'kvm' ? 'kvmSidebar' : mode === 'search' ? 'searchSidebar' : 'k8sSidebar';
+  const activeSidebar = layoutPrefs[activeSidebarKey];
+  const sshTerminalExpanded = isSshMode && sshSessions.length > 0 && sshMaximized && !sshPicker;
+  const toggleSidebar = () => {
+    setLayoutPrefs((prev) => ({
+      ...prev,
+      [activeSidebarKey]: {
+        ...prev[activeSidebarKey],
+        collapsed: !prev[activeSidebarKey].collapsed,
+      },
+    }));
+  };
   const isKvmMode = mode === 'kvm';
   const isSearchMode = mode === 'search';
   const connected = Boolean(meta?.connected);
@@ -1230,7 +1280,7 @@ export default function App() {
   if (bootError) {
     return (
       <div className="boot-error">
-        <h1>k8s-console</h1>
+        <h1>运维工作台</h1>
         <p className="error-text">无法访问后端服务：{bootError}</p>
         <p className="muted">请确认服务已启动（<code>npm run demo</code> 或 <code>npm start</code>），并检查地址与访问令牌。</p>
       </div>
@@ -1525,20 +1575,44 @@ export default function App() {
       onToggleTheme={() => setSettings({ ...settings, theme: resolvedTheme(settings.theme) === 'dark' ? 'white' : 'dark' })}
       onOpenPalette={() => setPaletteOpen(true)}
       onOpenSettings={() => setSettingsOpen(true)}
+      showSidebarToggle={mode !== 'ssh' || !sshTerminalExpanded}
+      sidebarCollapsed={activeSidebar.collapsed}
+      onToggleSidebar={toggleSidebar}
     />
   );
   const terminalAppearance = terminalAppearanceFromSettings(settings, resolvedTheme(settings.theme));
+  const appGridStyle = sshTerminalExpanded
+    ? undefined
+    : activeSidebar.collapsed
+      ? { gridTemplateColumns: isSshMode ? 'minmax(0, 1fr)' : '92px minmax(0, 1fr)' }
+      : { gridTemplateColumns: isSshMode ? `${activeSidebar.width}px minmax(0, 1fr)` : `92px ${activeSidebar.width}px minmax(0, 1fr)` };
+  const workspacePanelStyle = { '--workspace-sidebar-width': `${activeSidebar.width}px` } as CSSProperties;
 
   if (mode === 'kvm') {
     return (
       <div className="app-shell">
         {appHeader}
-        <div className="app kvm-mode">
+        <div className={`app kvm-mode ${activeSidebar.collapsed ? 'sidebar-collapsed' : ''}`} style={workspacePanelStyle}>
           <main className="main">
             <Suspense fallback={<div className="kvm-loading">正在加载 KVM 模块…</div>}>
               <KvmManager hosts={sshHosts} onAddHost={() => setSshDialog({})} onToast={toast} />
             </Suspense>
           </main>
+          {!activeSidebar.collapsed && (
+            <SidebarResizeHandle
+              left={activeSidebar.width}
+              width={activeSidebar.width}
+              min={SIDEBAR_LIMITS[activeSidebarKey].min}
+              max={SIDEBAR_LIMITS[activeSidebarKey].max}
+              defaultWidth={SIDEBAR_LIMITS[activeSidebarKey].defaultWidth}
+              onChange={(width) => {
+                setLayoutPrefs((prev) => ({
+                  ...prev,
+                  [activeSidebarKey]: { ...prev[activeSidebarKey], width },
+                }));
+              }}
+            />
+          )}
         </div>
         {sshDialog && (
           <SshHostDialog
@@ -1572,12 +1646,27 @@ export default function App() {
     return (
       <div className="app-shell">
         {appHeader}
-        <div className="app search-mode">
+        <div className={`app search-mode ${activeSidebar.collapsed ? 'sidebar-collapsed' : ''}`} style={workspacePanelStyle}>
           <main className="main">
             <Suspense fallback={<div className="kvm-loading">正在加载本地搜索…</div>}>
               <LocalSearch />
             </Suspense>
           </main>
+          {!activeSidebar.collapsed && (
+            <SidebarResizeHandle
+              left={activeSidebar.width}
+              width={activeSidebar.width}
+              min={SIDEBAR_LIMITS[activeSidebarKey].min}
+              max={SIDEBAR_LIMITS[activeSidebarKey].max}
+              defaultWidth={SIDEBAR_LIMITS[activeSidebarKey].defaultWidth}
+              onChange={(width) => {
+                setLayoutPrefs((prev) => ({
+                  ...prev,
+                  [activeSidebarKey]: { ...prev[activeSidebarKey], width },
+                }));
+              }}
+            />
+          )}
         </div>
         {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
@@ -1594,7 +1683,10 @@ export default function App() {
   return (
     <div className="app-shell">
       {appHeader}
-      <div className={`app ${isSshMode ? 'ssh-mode' : ''} ${sshSessions.length > 0 && sshMaximized && !sshPicker ? 'terminal-expanded' : ''}`}>
+      <div
+        className={`app ${isSshMode ? 'ssh-mode' : ''} ${sshTerminalExpanded ? 'terminal-expanded' : ''} ${activeSidebar.collapsed ? 'sidebar-collapsed' : ''}`}
+        style={appGridStyle}
+      >
       <aside className="cluster-rail" aria-label={isSshMode ? '连接' : 'K8s 集群'}>
         {isSshMode ? (
           <>
@@ -1854,6 +1946,22 @@ export default function App() {
         </div>
       </aside>
 
+      {!sshTerminalExpanded && !activeSidebar.collapsed && (
+        <SidebarResizeHandle
+          left={isSshMode ? activeSidebar.width : 92 + activeSidebar.width}
+          width={activeSidebar.width}
+          min={SIDEBAR_LIMITS[activeSidebarKey].min}
+          max={SIDEBAR_LIMITS[activeSidebarKey].max}
+          defaultWidth={SIDEBAR_LIMITS[activeSidebarKey].defaultWidth}
+          onChange={(width) => {
+            setLayoutPrefs((prev) => ({
+              ...prev,
+              [activeSidebarKey]: { ...prev[activeSidebarKey], width },
+            }));
+          }}
+        />
+      )}
+
       <main className="main">
         {mode === 'ssh' && sshSessions.length > 0 ? (
           <div className="ssh-workspace">
@@ -1900,7 +2008,7 @@ export default function App() {
                 ＋
               </button>
               {sshSplit && (
-                <label className="ssh-sync-toggle" title="MobaXterm MultiExec 风格：在任一分屏输入的命令会同步发送到其他分屏">
+                <label className="ssh-sync-toggle" title="同步输入：在任一分屏输入的命令会同步发送到其他分屏">
                   <input type="checkbox" checked={sshSyncInput} onChange={(e) => setSshSyncInput(e.target.checked)} />
                   同步输入
                 </label>
@@ -1919,7 +2027,7 @@ export default function App() {
             {sshPicker || !activeSshId ? sshHostsElement : null}
             <div
               className={`ssh-panes ${sshSplit ? (sshSplitDir === 'vertical' ? 'split-vertical' : 'split-horizontal') : ''}`}
-              style={{ display: sshPicker || !activeSshId ? 'none' : 'flex' }}
+              style={{ display: sshPicker || !activeSshId ? 'none' : 'flex', '--ssh-split-ratio': sshSplitRatio } as CSSProperties}
             >
                 {sshSessions.map((session) => (
                   <div
@@ -2052,6 +2160,13 @@ export default function App() {
                       />
                     </Suspense>
                   </div>
+                )}
+                {sshSplit && !sshPicker && (
+                  <SplitResizeHandle
+                    orientation={sshSplitDir === 'vertical' ? 'vertical' : 'horizontal'}
+                    ratio={sshSplitRatio}
+                    onChange={setSshSplitRatio}
+                  />
                 )}
             </div>
           </div>
@@ -2806,8 +2921,8 @@ function ConnectScreen({ onConnected, onError }: { onConnected: (r: ConnectResul
     <div className="connect-screen">
       <div className="connect-card">
         <div className="brand">
-          <span className="logo"><Icon name="cluster" size={15} /></span>
-          <span className="brand-text">K8s<span className="brand-dim"> 控制台</span></span>
+          <span className="logo"><img src={appIcon} alt="" /></span>
+          <span className="brand-text">运维<span className="brand-dim"> 工作台</span></span>
         </div>
         <h1>添加 Kubernetes 集群</h1>
         <p className="muted">

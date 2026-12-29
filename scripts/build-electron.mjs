@@ -2,7 +2,7 @@
 //
 //   npm run build:desktop
 //
-// 产物：dist-electron/K8sConsole/K8sConsole.exe（整个文件夹可拷贝分发）。
+// 产物：dist-electron/OpsWorkbench/OpsWorkbench.exe（整个文件夹可拷贝分发）。
 
 import { execFileSync } from 'node:child_process';
 import {
@@ -92,13 +92,13 @@ try {
     throw new Error('Electron 二进制不存在，请先运行: node node_modules/electron/install.js');
   }
   const outRoot = join(root, 'dist-electron');
-  const appDir = join(outRoot, 'K8sConsole');
+  const appDir = join(outRoot, 'OpsWorkbench');
   rmSync(appDir, { recursive: true, force: true });
   mkdirSync(appDir, { recursive: true });
   cpSync(electronDist, appDir, { recursive: true });
 
   // 主程序改名
-  renameSync(join(appDir, 'electron.exe'), join(appDir, 'K8sConsole.exe'));
+  renameSync(join(appDir, 'electron.exe'), join(appDir, 'OpsWorkbench.exe'));
 
   // 精简语言包（保留中英文）
   const locales = join(appDir, 'locales');
@@ -182,17 +182,17 @@ try {
   }
   writeFileSync(
     join(ourApp, 'package.json'),
-  JSON.stringify({ name: 'k8s-console', productName: 'K8s 控制台', version: '1.2.3', private: true, main: 'main.cjs' }, null, 2),
+    JSON.stringify({ name: 'ops-workbench', productName: '运维工作台', version: '1.2.4', private: true, main: 'main.cjs' }, null, 2),
     'utf8',
   );
   // 启动器：清掉可能存在的 ELECTRON_RUN_AS_NODE 环境变量后再启动窗口版
   writeFileSync(
     join(appDir, 'start.cmd'),
-    ['@echo off', 'set ELECTRON_RUN_AS_NODE=', 'start "" "%~dp0K8sConsole.exe" %*', ''].join('\r\n'),
+    ['@echo off', 'set ELECTRON_RUN_AS_NODE=', 'start "" "%~dp0OpsWorkbench.exe" %*', ''].join('\r\n'),
     'utf8',
   );
 
-  console.log(`\n已生成桌面版：${join(appDir, 'K8sConsole.exe')}`);
+  console.log(`\n已生成桌面版：${join(appDir, 'OpsWorkbench.exe')}`);
 } finally {
   if (backup) writeFileSync(assetsModule, backup);
 }

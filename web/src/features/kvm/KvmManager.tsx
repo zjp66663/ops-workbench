@@ -585,7 +585,61 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
   const convertRunning = convertJob?.status === 'queued' || convertJob?.status === 'running';
 
   return (
-    <div className="kvm-wrap">
+    <div className="kvm-wrap kvm-layout">
+      <aside className="kvm-tree-panel">
+        <div className="kvm-tree-head">
+          <div>
+            <div className="eyebrow">RESOURCE TREE</div>
+            <b>{selectedHost?.name || 'KVM 主机'}</b>
+          </div>
+          <span className="pill">{vms.length}</span>
+        </div>
+        <div className="search-box kvm-tree-search">
+          <Icon name="search" size={14} />
+          <input
+            className="search"
+            placeholder="搜索虚拟机名称 / UUID"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </div>
+        <select className="field kvm-state-select" value={stateFilter} onChange={(event) => setStateFilter(event.target.value)}>
+          <option value="all">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="shut off">已关机</option>
+          <option value="paused">已暂停</option>
+          <option value="crashed">崩溃</option>
+        </select>
+        <div className="kvm-tree-scroll">
+          <div className="kvm-tree-group">
+            <span className="kvm-tree-caret">▾</span>
+            <span>虚拟机</span>
+            <span className="muted">{filtered.length} / {vms.length}</span>
+          </div>
+          {filtered.map((vm) => (
+            <button
+              key={vm.uuid || vm.name}
+              className={`kvm-tree-item ${selectedName === vm.name ? 'active' : ''}`}
+              onClick={() => setSelectedName(vm.name)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setVmMenu({ ...clampMenuPosition(event.clientX, event.clientY), vm });
+              }}
+              title={vm.displayName ? `${vm.displayName}\n${vm.name}` : vm.name}
+            >
+              <span className={`kvm-sphere ${stateClass(vm.state)}`} />
+              <span className="kvm-tree-text">
+                <b>{vm.displayName || vm.name}</b>
+                <small>{stateLabel(vm.state)} · {vm.vcpus} vCPU · {formatMemory(vm.maxMemoryKb)}</small>
+              </span>
+            </button>
+          ))}
+          {!filtered.length && <div className="kvm-tree-empty">{vms.length ? '没有匹配的虚拟机' : '没有虚拟机'}</div>}
+        </div>
+      </aside>
+
+      <div className="kvm-main">
       <PageHeader
         eyebrow="VIRTUALIZATION / KVM"
         title="虚拟化资源"
@@ -639,61 +693,7 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
             <div className="kvm-stat"><span>内存上限</span><b>{formatMemory(stats.memory)}</b></div>
           </div>
 
-          <div className="kvm-workspace">
-            <aside className="kvm-tree-panel">
-              <div className="kvm-tree-head">
-                <div>
-                  <div className="eyebrow">RESOURCE TREE</div>
-                  <b>{selectedHost?.name || 'KVM 主机'}</b>
-                </div>
-                <span className="pill">{vms.length}</span>
-              </div>
-              <div className="search-box kvm-tree-search">
-                <Icon name="search" size={14} />
-                <input
-                  className="search"
-                  placeholder="搜索虚拟机名称 / UUID"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </div>
-              <select className="field kvm-state-select" value={stateFilter} onChange={(event) => setStateFilter(event.target.value)}>
-                <option value="all">全部状态</option>
-                <option value="running">运行中</option>
-                <option value="shut off">已关机</option>
-                <option value="paused">已暂停</option>
-                <option value="crashed">崩溃</option>
-              </select>
-              <div className="kvm-tree-scroll">
-                <div className="kvm-tree-group">
-                  <span className="kvm-tree-caret">▾</span>
-                  <span>虚拟机</span>
-                  <span className="muted">{filtered.length} / {vms.length}</span>
-                </div>
-                {filtered.map((vm) => (
-                  <button
-                    key={vm.uuid || vm.name}
-                      className={`kvm-tree-item ${selectedName === vm.name ? 'active' : ''}`}
-                      onClick={() => setSelectedName(vm.name)}
-                      onContextMenu={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setVmMenu({ ...clampMenuPosition(event.clientX, event.clientY), vm });
-                      }}
-                      title={vm.displayName ? `${vm.displayName}\n${vm.name}` : vm.name}
-                  >
-                    <span className={`kvm-sphere ${stateClass(vm.state)}`} />
-                    <span className="kvm-tree-text">
-                      <b>{vm.displayName || vm.name}</b>
-                      <small>{stateLabel(vm.state)} · {vm.vcpus} vCPU · {formatMemory(vm.maxMemoryKb)}</small>
-                    </span>
-                  </button>
-                ))}
-                {!filtered.length && <div className="kvm-tree-empty">{vms.length ? '没有匹配的虚拟机' : '没有虚拟机'}</div>}
-              </div>
-            </aside>
-
-            <section className="kvm-detail-panel">
+          <section className="kvm-detail-panel">
               {error && <div className="banner error-text kvm-error">{error}</div>}
               {loading && vms.length === 0 && <div className="kvm-loading">正在读取 libvirt 虚拟机列表…</div>}
               {!error && !loading && vms.length === 0 && (
@@ -898,9 +898,9 @@ export function KvmManager({ hosts, onAddHost, onToast }: Props) {
               )}
               {!selectedVm && !loading && !error && vms.length > 0 && <div className="kvm-loading">选择左侧虚拟机查看详情</div>}
             </section>
-          </div>
         </>
       )}
+      </div>
       {convertOpen && (
         <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setConvertOpen(false)}>
           <div className="modal kvm-convert-modal" role="dialog" aria-label="转换虚拟磁盘格式">

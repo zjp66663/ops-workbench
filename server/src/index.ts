@@ -30,7 +30,7 @@ async function main(): Promise<void> {
     webDir: cfg.webDir,
   });
 
-  console.log('\n  K8s 控制台已启动');
+  console.log('\n  运维工作台已启动');
   console.log(`  ├─ 地址      ${running.url}`);
   const active = running.registry.active;
   if (active) console.log(`  ├─ 集群      ${active.currentContext}（${active.server}）`);

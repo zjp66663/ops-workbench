@@ -6,6 +6,7 @@ import { fallbackTerminalAppearance, resolveTerminalTheme } from './appearance';
 import type { TerminalAppearance } from '../../settings';
 import { matchCommandHistory, TerminalCommandCapture, useCommandHistory } from './commandHistory';
 import { TerminalHistoryPopup } from './TerminalHistoryPopup';
+import { TerminalHighlighter } from './highlight';
 
 interface Props {
   url: string;
@@ -22,12 +23,14 @@ type Status = 'connecting' | 'ready' | 'closed' | 'error';
 
 export function SocketTerminal({ url, title, subtitle, visible = true, theme = 'dark', fontSize = 13, appearance: appearanceProp, onClose }: Props) {
   const appearance = appearanceProp ?? fallbackTerminalAppearance(fontSize);
+  const terminalVisualTheme = resolveTerminalTheme(appearance.theme, theme);
   const [status, setStatus] = useState<Status>('connecting');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [terminalInput, setTerminalInput] = useState('');
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const highlighterRef = useRef<TerminalHighlighter | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const readyRef = useRef(false);
@@ -77,6 +80,7 @@ export function SocketTerminal({ url, title, subtitle, visible = true, theme = '
       cursorBlink: appearance.cursorBlink,
       theme: resolveTerminalTheme(appearance.theme, theme),
       scrollback: appearance.scrollback,
+      allowProposedApi: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -88,6 +92,10 @@ export function SocketTerminal({ url, title, subtitle, visible = true, theme = '
     }
     termRef.current = term;
     fitRef.current = fit;
+    const terminalTheme = resolveTerminalTheme(appearance.theme, theme);
+    const highlighter = new TerminalHighlighter(term);
+    highlighterRef.current = highlighter;
+    highlighter.update(appearance.highlight, terminalTheme.background ?? '#000000');
     const sub = term.onData((data) => {
       if (data === '\t' && suggestionsRef.current.length) {
         const choice = suggestionsRef.current[0];
@@ -116,6 +124,8 @@ export function SocketTerminal({ url, title, subtitle, visible = true, theme = '
     return () => {
       observer.disconnect();
       sub.dispose();
+      highlighter.dispose();
+      highlighterRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -199,7 +209,11 @@ export function SocketTerminal({ url, title, subtitle, visible = true, theme = '
     const term = termRef.current;
     if (!term) return;
     term.options.theme = resolveTerminalTheme(appearance.theme, theme);
-  }, [appearance.theme, theme]);
+    highlighterRef.current?.update(
+      appearance.highlight,
+      resolveTerminalTheme(appearance.theme, theme).background ?? '#000000',
+    );
+  }, [appearance.theme, appearance.highlight, theme]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -263,9 +277,9 @@ export function SocketTerminal({ url, title, subtitle, visible = true, theme = '
       </header>
       {error && <div className="ssh-error error-text">{error}</div>}
       <div className="ssh-body">
-        <div className="ssh-term-host" ref={hostRef} />
+        <div className="ssh-term-host" ref={hostRef} style={{ backgroundColor: terminalVisualTheme.background }} />
       </div>
-      <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} bottom={14} />
+      <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} />
     </div>
   );
 }

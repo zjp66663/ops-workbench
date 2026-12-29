@@ -176,6 +176,17 @@ export interface LocalSearchResult {
   extension: string;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  notes: string;
+  publishedAt: string;
+}
+
 export interface LocalRoot {
   name: string;
   path: string;
@@ -252,10 +263,10 @@ export const api = {
   metrics: () => request<MetricsResult>('/api/metrics'),
   portForwards: () => request<{ items: PortForwardInfo[] }>('/api/portforward'),
   helmReleases: () => request<{ items: HelmRelease[]; error?: string }>('/api/helm/releases'),
-    securityScan: () => request<{ findings: SecurityFinding[] }>('/api/security/scan'),
-    localSearchStatus: () => request<EverythingStatus>('/api/local-search/status'),
-    startEverything: () => request<EverythingStatus>('/api/local-search/start', { method: 'POST' }),
-    localSearch: (query: string, limit = 100, path = '') =>
+  securityScan: () => request<{ findings: SecurityFinding[] }>('/api/security/scan'),
+  localSearchStatus: () => request<EverythingStatus>('/api/local-search/status'),
+  startEverything: () => request<EverythingStatus>('/api/local-search/start', { method: 'POST' }),
+  localSearch: (query: string, limit = 100, path = '') =>
       request<{ results: LocalSearchResult[]; count: number; query: string; source: 'everything' }>(
         `/api/local-search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}&path=${encodeURIComponent(path)}`,
       ),
@@ -311,13 +322,14 @@ export const api = {
   },
   restore: (payload: { content: string; mode: 'apply' | 'skip'; dryRun: boolean }) =>
     request<RestoreResult>('/api/restore', { method: 'POST', body: JSON.stringify(payload) }),
-      sshHosts: () => request<{ hosts: SshHost[]; folders?: string[]; secureStorage?: boolean }>('/api/ssh/hosts'),
+  sshHosts: () => request<{ hosts: SshHost[]; folders?: string[]; secureStorage?: boolean }>('/api/ssh/hosts'),
       touchSshHost: (id: string) =>
         request<{ host: SshHost }>(`/api/ssh/hosts/${encodeURIComponent(id)}/touch`, { method: 'POST', body: '{}' }),
       connectionSecret: (id: string) =>
         request<{ id: string; available: boolean; hasSecret: boolean; value: string | null }>(
           `/api/connection-secret?id=${encodeURIComponent(id)}`,
         ),
+      updateCheck: (force = false) => request<UpdateInfo>(`/api/update/check?force=${force ? '1' : '0'}`),
       saveConnectionSecret: (id: string, value: string) =>
         request<{ id: string; available: boolean; hasSecret: boolean; value: null }>('/api/connection-secret', {
           method: 'POST',

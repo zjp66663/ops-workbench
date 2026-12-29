@@ -1,11 +1,43 @@
-// Electron 主进程：内置启动 K8s 控制台服务，然后打开桌面窗口（不再依赖浏览器）。
+// Electron 主进程：内置启动运维工作台服务，然后打开桌面窗口（不再依赖浏览器）。
 if (process.env.ELECTRON_RUN_AS_NODE === '1' && !process.versions.electron) {
-  console.error('K8s 控制台：检测到环境变量 ELECTRON_RUN_AS_NODE=1，请使用 start.cmd 启动，或先清除该环境变量再运行 K8sConsole.exe。');
+  console.error('运维工作台：检测到环境变量 ELECTRON_RUN_AS_NODE=1，请使用 start.cmd 启动，或先清除该环境变量再运行 OpsWorkbench.exe。');
   process.exit(1);
 }
 const { app, BrowserWindow, Menu, dialog, shell, nativeImage, ipcMain, screen, safeStorage, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+
+// 统一产品名后保留旧桌面版的数据目录，避免窗口状态、主题和 SSH 配置丢失。
+try {
+  const appData = app.getPath('appData');
+  const nextData = path.join(appData, '运维工作台');
+  const legacyData = path.join(appData, 'K8s 控制台');
+  const profileStoreSize = (dir) => {
+    let score = 0;
+    const relative = 'Local Storage/leveldb';
+    try {
+      for (const entry of fs.readdirSync(path.join(dir, relative), { withFileTypes: true })) {
+        if (entry.isFile()) score += fs.statSync(path.join(dir, relative, entry.name)).size;
+      }
+    } catch {
+      /* 子目录不存在时忽略 */
+    }
+    return score;
+  };
+  // 新名字目录可能只是首次启动生成的小配置；旧目录里有真实资产和设置时优先保留旧目录。
+  const legacyStore = profileStoreSize(legacyData);
+  const nextStore = profileStoreSize(nextData);
+  const legacyHasWindow = fs.existsSync(path.join(legacyData, 'window-state.json'));
+  const nextHasWindow = fs.existsSync(path.join(nextData, 'window-state.json'));
+  if (
+    fs.existsSync(legacyData) &&
+    (!fs.existsSync(nextData) || legacyStore > nextStore || (legacyStore === nextStore && legacyStore > 0 && legacyHasWindow && !nextHasWindow))
+  ) {
+    app.setPath('userData', legacyData);
+  }
+} catch {
+  /* 用户数据路径不可用时继续使用 Electron 默认路径 */
+}
 let serverModule;
 try {
   serverModule = require('./server.cjs');
@@ -41,7 +73,8 @@ function loadWindowState() {
   } catch {
     /* 首次启动或文件损坏时使用默认大小 */
   }
-  return { width: 1440, height: 900 };
+  // 默认窗口比旧版收敛一档；用户已有保存的窗口大小仍会优先使用。
+  return { width: 1400, height: 830 };
 }
 
 function saveWindowState() {
@@ -83,6 +116,15 @@ ipcMain.handle('file:show-in-folder', (_event, targetPath) => {
   shell.showItemInFolder(targetPath);
   return true;
 });
+ipcMain.handle('open-external', async (_event, url) => {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+  try {
+    await shell.openExternal(url);
+    return true;
+  } catch {
+    return false;
+  }
+});
 
 function argValue(args, name) {
   const eq = args.find((a) => a.startsWith(`--${name}=`));
@@ -93,9 +135,11 @@ function argValue(args, name) {
 }
 
 async function boot() {
+  // 供更新检查接口读取当前应用版本。
+  process.env.K8S_CONSOLE_VERSION = app.getVersion();
   // Electron 会把未知的 --xxx 当成 Chromium 参数报错，所以桌面版支持：
   //   1) 环境变量 K8S_CONSOLE_KUBECONFIG / K8S_CONSOLE_CONTEXT / K8S_CONSOLE_DEMO / K8S_CONSOLE_PORT
-  //   2) 用 `K8sConsole.exe -- --kubeconfig ...` 传参（-- 之后的参数）
+  //   2) 用 `OpsWorkbench.exe -- --kubeconfig ...` 传参（-- 之后的参数）
   const sep = process.argv.indexOf('--');
   const appArgs = sep >= 0 ? process.argv.slice(sep + 1) : [];
   const serveOnly = process.env.K8S_CONSOLE_SERVE_ONLY === '1' || appArgs.includes('--serve-only');
@@ -144,7 +188,8 @@ async function boot() {
     ...(state.x !== undefined ? { x: state.x, y: state.y } : {}),
     minWidth: 1100,
     minHeight: 680,
-    backgroundColor: '#0b0c0e',
+    // 默认主题为明亮白底；避免浅色主题启动时先闪一帧深色背景。
+    backgroundColor: '#ffffff',
     title: '运维工作台',
     icon: icon.isEmpty() ? undefined : icon,
     frame: false,
@@ -220,7 +265,7 @@ if (!serveOnly) {
 app.whenReady().then(boot).catch((err) => {
   console.error(err);
   if (!serveOnly) {
-    dialog.showErrorBox('K8s 控制台启动失败', String(err && err.stack ? err.stack : err));
+    dialog.showErrorBox('运维工作台启动失败', String(err && err.stack ? err.stack : err));
   }
   app.quit();
 });

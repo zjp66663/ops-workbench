@@ -1,8 +1,8 @@
-// 把 K8s 控制台打包成 Windows 单文件 exe（Node SEA）。
+// 把运维工作台打包成 Windows 单文件 exe（Node SEA）。
 //
 //   npm run build:exe
 //
-// 产物：dist-exe/k8s-console.exe。运行时会内嵌前端资源、自动打开浏览器；
+// 产物：dist-exe/ops-workbench.exe。运行时会内嵌前端资源、自动打开浏览器；
 // 双开已有实例时新的实例会自动换端口。
 
 import { execFileSync } from 'node:child_process';
@@ -104,7 +104,7 @@ try {
   // 5) 复制 node.exe 并注入 blob
   const outDir = join(root, 'dist-exe');
   mkdirSync(outDir, { recursive: true });
-  const exe = join(outDir, 'k8s-console.exe');
+  const exe = join(outDir, 'ops-workbench.exe');
   copyFileSync(process.execPath, exe);
   run(process.execPath, [
     join(nodeModules, 'postject', 'dist', 'cli.js'),

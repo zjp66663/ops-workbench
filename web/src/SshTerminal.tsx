@@ -10,6 +10,7 @@ import { fallbackTerminalAppearance, resolveTerminalTheme } from './features/ter
 import type { TerminalAppearance } from './settings';
 import { matchCommandHistory, TerminalCommandCapture, useCommandHistory } from './features/terminal/commandHistory';
 import { TerminalHistoryPopup } from './features/terminal/TerminalHistoryPopup';
+import { TerminalHighlighter } from './features/terminal/highlight';
 
 const SftpPanel = lazy(() => import('./features/sftp/SftpPanel').then((module) => ({ default: module.SftpPanel })));
 const AiPanel = lazy(() => import('./AiPanel').then((module) => ({ default: module.AiPanel })));
@@ -85,6 +86,7 @@ export function SshTerminal({
   onUnsplit,
 }: Props) {
   const appearance = appearanceProp ?? fallbackTerminalAppearance(fontSize);
+  const terminalVisualTheme = resolveTerminalTheme(appearance.theme, theme);
   const [phase, setPhase] = useState<Phase>('connecting');
   const [error, setError] = useState('');
   const [password, setPassword] = useState('');
@@ -117,6 +119,7 @@ export function SshTerminal({
   const acceptHistoryRef = useRef<(command: string) => void>(() => {});
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const highlighterRef = useRef<TerminalHighlighter | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const hostElRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef<string[]>([]);
@@ -340,6 +343,7 @@ export function SshTerminal({
       cursorBlink: appearance.cursorBlink,
       theme: resolveTerminalTheme(appearance.theme, theme),
       scrollback: appearance.scrollback,
+      allowProposedApi: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -372,6 +376,10 @@ export function SshTerminal({
     term.open(el);
     fit.fit();
     termRef.current = term;
+    const terminalTheme = resolveTerminalTheme(appearance.theme, theme);
+    const highlighter = new TerminalHighlighter(term);
+    highlighterRef.current = highlighter;
+    highlighter.update(appearance.highlight, terminalTheme.background ?? '#000000');
     fitRef.current = fit;
     term.write(`\x1b[90m已连接到 ${host.username}@${host.host}:${host.port}\x1b[0m\r\n`);
     for (const chunk of pendingRef.current) term.write(chunk);
@@ -403,10 +411,15 @@ export function SshTerminal({
       }
     };
     sendResize();
+    const resizeObserver = new ResizeObserver(() => sendResize());
+    resizeObserver.observe(el);
     window.addEventListener('resize', sendResize);
     return () => {
       window.removeEventListener('resize', sendResize);
+      resizeObserver.disconnect();
       sub.dispose();
+      highlighter.dispose();
+      highlighterRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -415,7 +428,11 @@ export function SshTerminal({
 
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = resolveTerminalTheme(appearance.theme, theme);
-  }, [appearance.theme, theme]);
+    highlighterRef.current?.update(
+      appearance.highlight,
+      resolveTerminalTheme(appearance.theme, theme).background ?? '#000000',
+    );
+  }, [appearance.theme, appearance.highlight, theme]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -770,7 +787,11 @@ export function SshTerminal({
                 onOpen={() => setServerDetailOpen(true)}
               />
             )}
-            <div className="ssh-term-host" ref={hostElRef} style={sftpOpen ? { display: 'none' } : undefined} />
+            <div
+              className="ssh-term-host"
+              ref={hostElRef}
+              style={{ backgroundColor: terminalVisualTheme.background, display: sftpOpen ? 'none' : undefined }}
+            />
             {sftpOpen ? (
               <div className="sftp-workspace">
                 <Suspense fallback={<div className="kvm-loading">正在加载 SFTP…</div>}>
@@ -886,7 +907,7 @@ export function SshTerminal({
         )}
 
         {!cmdOpen && !sftpOpen && (
-          <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} bottom={14} />
+      <TerminalHistoryPopup suggestions={suggestions} onPick={acceptHistoryCommand} />
         )}
 
         {termMenu && (

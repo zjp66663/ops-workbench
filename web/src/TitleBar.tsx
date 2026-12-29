@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Icon } from './icons';
+import appIcon from './assets/app-icon.png';
 
 interface DesktopBridge {
   minimize: () => void;
@@ -36,8 +36,8 @@ export function TitleBar() {
   return (
     <div className="titlebar">
       <div className="titlebar-brand">
-        <span className="titlebar-mark"><Icon name="cluster" size={13} /></span>
-          <span>运维工作台</span>
+        <span className="titlebar-mark"><img src={appIcon} alt="" /></span>
+        <span>运维工作台</span>
       </div>
       <div className="titlebar-drag" />
       <button className="titlebar-btn" title="最小化" aria-label="最小化" onClick={() => desktop.minimize()}>
