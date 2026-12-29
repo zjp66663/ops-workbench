@@ -14,7 +14,7 @@
 
 </div>
 
-![Ops Workbench 集群概览](assets/screenshots/k8s-dashboard.png)
+![Ops Workbench 演示模式集群概览](assets/screenshots/k8s-dashboard.png)
 
 ## 简介
 
@@ -26,12 +26,14 @@
 
 - **Kubernetes 管理**：多集群、多命名空间、资源详情、YAML 编辑、日志、终端、指标、备份与还原
 - **多协议连接**：本地终端、SSH、SFTP、SSH 隧道、Telnet、串口、VNC
-- **资产管理**：收藏、最近连接、标签、备注和资产详情抽屉；嵌套资产文件夹与类型图标
+- **资产管理**：统一连接右键菜单、收藏、最近连接、标签、备注和资产详情抽屉；嵌套资产文件夹与类型图标
 - **快捷命令**：支持 `{{host}}`、`{{username}}`、`{{port}}`、`{{folder}}` 变量模板
-- **应用更新**：顶部更新入口自动检查 GitHub Release，显示版本说明、发布页和安装包下载
+- **自研本地搜索**：应用内置文件索引和查询，不依赖外部搜索程序，支持扩展名、路径、大小和目录筛选
+- **应用更新**：标题栏文字入口自动检查 GitHub Release，显示版本说明、发布页和安装包下载
 - **运维效率**：命令面板、工作区标签、底部 Dock、服务器信息侧栏、端口转发管理
+- **设置中心**：外观、启动与刷新、日志、终端、AI 助手、权限诊断和关于分类展示，窗口固定尺寸
 - **现代化界面**：深色 / 浅色主题、紧凑模式、响应式布局、可持久化的布局与偏好
-- **原生体验**：真正 PTY 本地终端、Electron safeStorage 凭据加密、Windows 安装包
+- **原生体验**：真正 PTY 本地终端、自定义标题栏、Electron safeStorage 凭据加密、Windows 安装包
 
 ---
 
@@ -86,9 +88,7 @@ OpsWorkbench-Setup-1.2.5.exe
 | **SSH 隧道** | 本地端口转发，自动分配本地端口，仅监听 `127.0.0.1`，密码仅保存在会话内存 |
 | **Telnet** | TCP 连接、基础 Telnet 协商、窗口尺寸 NAWS 协商、xterm 终端 |
 | **串口** | serialport 枚举串口，支持波特率、数据位、停止位、校验位，xterm 终端 |
-| **VNC** | noVNC 嵌入、WebSocket → VNC TCP 代理、缩放手势/画面、密码按需询问，可选使用系统 safeStorage 加密保存 |
-
-![新建连接菜单](assets/screenshots/new-connection-menu.png)
+| **VNC** | noVNC 嵌入、WebSocket → VNC TCP 代理、缩放手势/画面、VNC 密码按需输入，可选使用系统 safeStorage 加密保存 |
 
 ### 终端与运维体验
 
@@ -97,6 +97,7 @@ OpsWorkbench-Setup-1.2.5.exe
 - **底部 Dock**：终端与端口转发共享底部 Dock，可拖动高度、最大化和持久化状态
 - **终端外观**：默认经典黑底白字，本地、SSH、容器终端可独立选择配色方案、字体、字号、行高、字符间距、光标样式与闪烁、回滚行数；支持关键词、IP、URL、MAC、数值和 Shell 脚本语法高亮
 - **AI 排障助手**：支持 OpenAI 兼容 Chat Completions 接口，可通过当前 SSH 会话执行命令并分析输出
+- **AI 配置**：统一位于「设置 → AI 助手」，支持 API 地址、模型、API Key 和清除密钥，配置保存后 AI 面板即时同步
 - **权限诊断**：检查当前 kubeconfig 对命名空间、节点、Pod、CRD 的访问能力
 - **主题与密度**：明亮 / 暖纸 / 石墨金 / 深海蓝 / 松林绿 / 跟随系统；紧凑模式和普通模式
 
@@ -112,6 +113,7 @@ OpsWorkbench-Setup-1.2.5.exe
 - 支持开启/关闭开机自启
 - 查看虚拟机详情、快照列表和完整 Domain XML
 - 支持通过 SSH 转发的 VNC 控制台直接操作运行中的虚拟机
+- VNC 控制台支持按需输入 VNC 密码并处理服务端认证请求
 - 支持虚拟机快照创建、恢复和删除
 - 支持修改虚拟机持久配置中的 vCPU 数量与内存大小
 - 顶部提供统一磁盘转换入口，支持关机虚拟机磁盘与 KVM 主机本地磁盘文件：qcow2、raw、vmdk、vdi、vhdx、vpc，输出到新文件
@@ -130,6 +132,8 @@ OpsWorkbench-Setup-1.2.5.exe
 - 支持限定目录和返回数量
 - 支持打开文件、在资源管理器中定位、复制完整路径
 - 索引在后台建立，可在页面中查看状态和手动重建
+- 并发扫描本地固定磁盘，跳过网络驱动器和系统目录
+- 索引条目上限 150,000 条
 - 索引文件保存在 `~/.k8s-console/local-search-index.json`
 
 可选环境变量：
@@ -234,9 +238,9 @@ SSH 会话连接成功后，终端左侧会显示服务器信息面板：
 
 ## 架构
 
-布局架构的开源参考和当前落地说明见 [docs/layout-architecture.md](docs/layout-architecture.md)。
+布局设计说明见 [docs/layout-architecture.md](docs/layout-architecture.md)。
 
-终端语法高亮的开源参考、token 分类和限制说明见 [docs/terminal-highlighting.md](docs/terminal-highlighting.md)。
+终端语法高亮的 token 分类和限制说明见 [docs/terminal-highlighting.md](docs/terminal-highlighting.md)。
 
 ```mermaid
 flowchart LR
