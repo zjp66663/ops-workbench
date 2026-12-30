@@ -14,7 +14,7 @@
 
 </div>
 
-![Ops Workbench 演示模式集群概览](assets/screenshots/k8s-dashboard.png)
+![Ops Workbench 连接资产演示界面](assets/screenshots/connection-workbench.png)
 
 ## 简介
 
