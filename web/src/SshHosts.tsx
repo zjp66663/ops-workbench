@@ -9,6 +9,7 @@ interface Props {
   onEdit: (host: SshHost) => void;
   onConnect: (host: SshHost) => void;
   onReconnect?: (host: SshHost) => void;
+  onImport?: () => void;
   onRemove: (host: SshHost) => void;
   onContextMenu?: (event: ReactMouseEvent, host: SshHost) => void;
   onToggleFavorite?: (host: SshHost) => void;
@@ -16,7 +17,7 @@ interface Props {
   extraConnectionCount?: number;
 }
 
-export function SshHosts({ hosts, onAdd, onEdit, onConnect, onReconnect, onRemove, onContextMenu, onToggleFavorite, onDetails, extraConnectionCount = 0 }: Props) {
+export function SshHosts({ hosts, onAdd, onEdit, onConnect, onReconnect, onRemove, onContextMenu, onToggleFavorite, onDetails, onImport, extraConnectionCount = 0 }: Props) {
   const [query, setQuery] = useState('');
   const [actionsMenu, setActionsMenu] = useState<{ host: SshHost; x: number; y: number } | null>(null);
   const filtered = useMemo(() => {
@@ -50,6 +51,9 @@ export function SshHosts({ hosts, onAdd, onEdit, onConnect, onReconnect, onRemov
           />
         </div>
         <div className="host-toolbar-right">
+          {onImport && (
+            <button className="btn tiny" type="button" onClick={onImport}>导入 OpenSSH 配置</button>
+          )}
           <span className="muted">
             {filtered.length} / {hosts.length} 台 SSH 主机
             {extraConnectionCount > 0 ? ` · 另有 ${extraConnectionCount} 个连接` : ''}

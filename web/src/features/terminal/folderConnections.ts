@@ -22,7 +22,7 @@ export function dedupeFolderConnections(connections: FolderConnection[]): Folder
       options.vnc ? [options.vnc.host, options.vnc.port] : null,
       options.telnet ? [options.telnet.host, options.telnet.port] : null,
       options.serial ? [options.serial.path, options.serial.baudRate, options.serial.dataBits, options.serial.stopBits, options.serial.parity] : null,
-      options.tunnel ? [options.tunnel.username, options.tunnel.host, options.tunnel.port, options.tunnel.localPort, options.tunnel.remoteHost, options.tunnel.remotePort] : null,
+      options.tunnel ? [options.tunnel.mode, options.tunnel.hostId, options.tunnel.username, options.tunnel.host, options.tunnel.port, options.tunnel.localPort, options.tunnel.remoteHost, options.tunnel.remotePort, options.tunnel.remoteListenPort] : null,
     ]);
     const key = [connection.kind, connection.folder, connection.host.name, connection.host.host, connection.host.port, optionKey].join('|');
     const existing = unique.get(key);

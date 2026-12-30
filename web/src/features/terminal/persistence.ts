@@ -9,6 +9,8 @@ export interface TerminalSessionOptions {
   serial?: { path: string; baudRate: number; dataBits: number; stopBits: number; parity: string };
   vnc?: { host: string; port: number; password?: string; savePassword?: boolean };
   tunnel?: {
+    mode?: 'local' | 'remote' | 'dynamic';
+    hostId?: string;
     host: string;
     port: number;
     username: string;
@@ -16,6 +18,7 @@ export interface TerminalSessionOptions {
     localPort?: number;
     remoteHost: string;
     remotePort: number;
+    remoteListenPort?: number;
   };
 }
 

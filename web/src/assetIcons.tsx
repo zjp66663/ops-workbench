@@ -30,68 +30,79 @@ export const ASSET_ICON_OPTIONS: { key: AssetIconKind; label: string }[] = [
 const GLYPHS: Record<Exclude<AssetIconKind, 'auto'>, ReactNode> = {
   server: (
     <>
-      <rect x="5" y="3.5" width="14" height="7" rx="1.5" />
-      <rect x="5" y="13.5" width="14" height="7" rx="1.5" />
-      <path d="M8 7h.01M8 17h.01M12 7h4M12 17h4" />
+      <rect x="4" y="3.5" width="16" height="7" rx="1.8" />
+      <rect x="4" y="13.5" width="16" height="7" rx="1.8" />
+      <path d="M7 7h.01M7 17h.01M11 7h5M11 17h5" />
+      <path d="M18 7h.01M18 17h.01" />
     </>
   ),
   linux: (
     <>
-      <path d="M5 5.5h14v8.5H5z" />
-      <path d="M8 9.5h.01M12 9.5h4M8 18h8M12 14v4" />
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <path d="m8 9 3 3-3 3M13 15h3" />
+      <path d="M7 7h4" opacity=".65" />
     </>
   ),
   windows: (
     <>
-      <path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.2" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.2" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.2" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.2" />
     </>
   ),
   database: (
     <>
-      <ellipse cx="12" cy="5.5" rx="6.5" ry="2.5" />
-      <path d="M5.5 5.5v13c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5v-13" />
-      <path d="M5.5 12c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5" />
+      <ellipse cx="12" cy="5" rx="7" ry="2.6" />
+      <path d="M5 5v14c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V5" />
+      <path d="M5 11.8c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6" />
+      <path d="M8 18.2h8" opacity=".7" />
     </>
   ),
   network: (
     <>
-      <circle cx="12" cy="5" r="2" />
-      <circle cx="5" cy="18" r="2" />
-      <circle cx="19" cy="18" r="2" />
-      <path d="M12 7v5M12 12 6.3 16.4M12 12l5.7 4.4" />
-      <rect x="10" y="10" width="4" height="4" rx="1" />
+      <rect x="3.5" y="9" width="7" height="6" rx="1.5" />
+      <rect x="13.5" y="3.5" width="7" height="6" rx="1.5" />
+      <rect x="13.5" y="14.5" width="7" height="6" rx="1.5" />
+      <path d="M10.5 12h3M17 9.5v5" />
+      <path d="M6 12h.01M16.5 6.5h.01M16.5 17.5h.01" />
     </>
   ),
   cloud: (
     <>
-      <path d="M7.2 18.5h9.1a4.2 4.2 0 0 0 .7-8.3 6.1 6.1 0 0 0-11.6 1.5 3.5 3.5 0 0 0 1.8 6.8Z" />
-      <path d="M9 14.5h6M12 11.5v6" />
+      <path d="M7.2 18.5h9.2a4.2 4.2 0 0 0 .7-8.3 6.1 6.1 0 0 0-11.6 1.5 3.5 3.5 0 0 0 1.7 6.8Z" />
+      <path d="M8.5 14.5h7M12 11.5v6" />
+      <circle cx="8.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="15.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
     </>
   ),
   web: (
     <>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M3.5 12h17M12 3.5c2.7 2.4 4.1 5.4 4.1 8.5s-1.4 6.1-4.1 8.5c-2.7-2.4-4.1-5.4-4.1-8.5S9.3 5.9 12 3.5Z" />
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <path d="M3 9h18M6 6.8h.01M8.5 6.8h.01" />
+      <circle cx="12" cy="14.5" r="3.2" />
+      <path d="M8.8 14.5h6.4M12 11.3c1.8 1.8 1.8 4.6 0 6.4M12 11.3c-1.8 1.8-1.8 4.6 0 6.4" />
     </>
   ),
   container: (
     <>
       <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
       <path d="M4 7.5 12 12l8-4.5M12 12v9" />
-      <path d="m8.5 5.2 8 4.5" />
+      <path d="M8.5 8.3v3.2M15.5 8.3v3.2" opacity=".8" />
     </>
   ),
   monitor: (
     <>
       <rect x="3.5" y="4.5" width="17" height="12" rx="2" />
       <path d="M8 20h8M12 16.5V20" />
-      <path d="M7.5 9.5h4M7.5 12h2.5" />
+      <path d="m8 9 2.3 2.2L8 13.4M12.5 13.4h3" />
     </>
   ),
   serial: (
     <>
-      <path d="M7 4v4M12 4v4M17 4v4M4 8h16v5H4z" />
-      <path d="M12 13v7M9 17h6" />
+      <rect x="4" y="4.5" width="16" height="9" rx="2" />
+      <path d="M8 7.2h.01M12 7.2h.01M16 7.2h.01M9 10.5h6" />
+      <path d="M12 13.5v7M9 17h6" />
     </>
   ),
 };

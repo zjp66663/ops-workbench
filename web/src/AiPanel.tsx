@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, type AiConfig, type AiToolCall, type AiChatMessage } from './api';
@@ -174,6 +174,7 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
   const [autoRunning, setAutoRunning] = useState(false);
   const [autoNote, setAutoNote] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
+  const [selectedModelKey, setSelectedModelKey] = useState('');
   const [atBottom, setAtBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef(false);
@@ -199,6 +200,31 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
     window.addEventListener('k8s-console-ai-config-updated', onConfigUpdated);
     return () => window.removeEventListener('k8s-console-ai-config-updated', onConfigUpdated);
   }, []);
+
+  const enabledModels = useMemo(() => (config?.providers ?? []).flatMap((provider) => (
+    provider.models
+      .filter((model) => model.enabled)
+      .map((model) => ({
+        key: `${provider.id}:${model.id}`,
+        providerId: provider.id,
+        modelId: model.id,
+        providerName: provider.name,
+        modelName: model.name,
+        baseUrl: provider.baseUrl,
+      }))
+  )), [config]);
+
+  useEffect(() => {
+    if (!enabledModels.length) {
+      setSelectedModelKey('');
+      return;
+    }
+    const activeKey = `${config?.activeProviderId ?? ''}:${config?.activeModelId ?? ''}`;
+    if (!enabledModels.some((model) => model.key === selectedModelKey)) {
+      setSelectedModelKey(enabledModels.some((model) => model.key === activeKey) ? activeKey : enabledModels[0].key);
+    }
+  }, [config?.activeProviderId, config?.activeModelId, enabledModels, selectedModelKey]);
+  const selectedModel = enabledModels.find((model) => model.key === selectedModelKey);
 
   useEffect(() => {
     if (scrollRef.current && atBottom) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -251,6 +277,8 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
         context: includeContext ? getContext() : '',
         auto: mode.auto,
         full: mode.full,
+        providerId: selectedModel?.providerId,
+        modelId: selectedModel?.modelId,
       },
       {
         onDelta: (delta) => {
@@ -498,14 +526,16 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
     );
   };
 
-  const unconfigured = Boolean(config && (!config.baseUrl || !config.model));
+  const unconfigured = Boolean(config && !enabledModels.length && (!config.baseUrl || !config.model));
 
   return (
     <div className="ai-panel">
       <div className="ai-head">
         <span className="ai-title">AI 助手</span>
         {config && !unconfigured && <span className={`ai-mode-pill ${aiMode}`}>{modeText}</span>}
-        {config?.model && <span className="ai-model" title={config.model}>{config.model}</span>}
+        {(selectedModel?.modelName || config?.model) && (
+          <span className="ai-model" title={selectedModel?.modelName || config?.model}>{selectedModel?.modelName || config?.model}</span>
+        )}
         <span className="ai-config-hint" title="AI 模型设置位于全局设置中">设置 → AI 助手</span>
       </div>
 
@@ -632,7 +662,20 @@ export function AiPanel({ getContext, execCommand, hostName, username }: Props) 
             </button>
           </div>
           <div className="ai-foot">
-            <span className="ai-foot-model" title={config.baseUrl}>{providerLabel(config.baseUrl)}: {config.model}</span>
+            {enabledModels.length > 0 ? (
+              <select
+                className="ai-model-select"
+                value={selectedModelKey}
+                onChange={(event) => setSelectedModelKey(event.target.value)}
+                title="选择当前聊天使用的模型"
+              >
+                {enabledModels.map((model) => (
+                  <option key={model.key} value={model.key}>{model.providerName} / {model.modelName}</option>
+                ))}
+              </select>
+            ) : (
+              <span className="ai-foot-model" title={config.baseUrl}>{providerLabel(config.baseUrl)}: {config.model}</span>
+            )}
             <span className="ai-foot-hint">设置 → AI 助手</span>
           </div>
         </>

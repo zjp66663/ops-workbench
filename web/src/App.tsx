@@ -7,6 +7,8 @@ import { Icon, RESOURCE_ICONS } from './icons';
 import { AssetIcon, FolderIcon, StarIcon } from './assetIcons';
 import { buildSshFolderTree, normalizeFolderPath, type SshFolderNode } from './features/terminal/folderTree';
 import { SettingsDialog } from './SettingsDialog';
+import { AppHeader, type AppMode } from './components/AppHeader';
+import { AppLockScreen } from './features/security/AppLockScreen';
 import { CommandPalette } from './features/command-palette/CommandPalette';
 import { SshHosts } from './SshHosts';
 import { SshHostDialog } from './SshHostDialog';
@@ -58,7 +60,6 @@ const HelmReleases = lazy(() => import('./features/helm/HelmReleases').then((mod
 const SecurityCenter = lazy(() => import('./features/security/SecurityCenter').then((module) => ({ default: module.SecurityCenter })));
 const HostDetailPanel = lazy(() => import('./features/assets/HostDetailPanel').then((module) => ({ default: module.HostDetailPanel })));
 const FolderConnectionDetailPanel = lazy(() => import('./features/assets/FolderConnectionDetailPanel').then((module) => ({ default: module.FolderConnectionDetailPanel })));
-const TransferTaskCenter = lazy(() => import('./features/sftp/TransferTaskCenter').then((module) => ({ default: module.TransferTaskCenter })));
 
 const CATEGORY_LABEL: Record<string, string> = {
   workloads: '工作负载',
@@ -129,7 +130,6 @@ interface Toast {
 }
 
 type SshSession = TerminalSessionRecord;
-type AppMode = 'k8s' | 'ssh' | 'kvm' | 'search';
 
 function clampMenuPosition(x: number, y: number, width = 220, height = 280) {
   const margin = 8;
@@ -137,95 +137,6 @@ function clampMenuPosition(x: number, y: number, width = 220, height = 280) {
     x: Math.max(margin, Math.min(x, window.innerWidth - width - margin)),
     y: Math.max(margin, Math.min(y, window.innerHeight - height - margin)),
   };
-}
-
-function ModeSwitch({ mode, onSwitch }: { mode: AppMode; onSwitch: (mode: AppMode) => void }) {
-  const options: { key: AppMode; label: string; title: string; icon: string }[] = [
-    { key: 'ssh', label: '连接', title: 'SSH / 终端连接模块', icon: 'terminal' },
-    { key: 'k8s', label: 'K8s', title: 'K8s 集群模块', icon: 'cluster' },
-    { key: 'kvm', label: 'KVM', title: 'KVM 虚拟机管理', icon: 'services' },
-    { key: 'search', label: '搜索', title: '本地文件搜索', icon: 'search' },
-  ];
-  return (
-    <div className="mode-switch" role="tablist" aria-label="功能模块">
-      {options.map((option) => (
-        <button
-          key={option.key}
-          className={`mode-btn ${mode === option.key ? 'active' : ''}`}
-          role="tab"
-          aria-selected={mode === option.key}
-          onClick={() => onSwitch(option.key)}
-          title={option.title}
-        >
-          <Icon name={option.icon} size={14} />
-          <span>{option.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function AppHeader({
-  mode,
-  onSwitch,
-  theme,
-  onToggleTheme,
-  onOpenPalette,
-  onOpenSettings,
-  showSidebarToggle,
-  sidebarCollapsed,
-  onToggleSidebar,
-}: {
-  mode: AppMode;
-  onSwitch: (mode: AppMode) => void;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
-  onOpenPalette: () => void;
-  onOpenSettings: () => void;
-  showSidebarToggle?: boolean;
-  sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
-}) {
-  return (
-    <header className="app-header">
-      <div className="brand">
-        <span className="logo"><img src={appIcon} alt="" /></span>
-        <span className="brand-text">运维<span className="brand-dim"> 工作台</span></span>
-      </div>
-      <ModeSwitch mode={mode} onSwitch={onSwitch} />
-      <div className="app-header-spacer" />
-      <div className="app-header-actions">
-        {showSidebarToggle && (
-          <button
-            className={`icon-btn ${sidebarCollapsed ? 'active' : ''}`}
-            title={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
-            aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
-            aria-pressed={Boolean(sidebarCollapsed)}
-            onClick={onToggleSidebar}
-          >
-            <Icon name="panelLeft" size={14} />
-          </button>
-        )}
-        <Suspense fallback={<span className="task-center-fallback" />}>
-          <TransferTaskCenter />
-        </Suspense>
-        <button className="icon-btn" title="命令面板 (Ctrl+K)" aria-label="命令面板" onClick={onOpenPalette}>
-          <Icon name="search" size={14} />
-        </button>
-        <button
-          className="icon-btn"
-          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          aria-label="切换主题"
-          onClick={onToggleTheme}
-        >
-          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
-        </button>
-        <button className="icon-btn" title="设置" aria-label="设置" onClick={onOpenSettings}>
-          <Icon name="settings" size={14} />
-        </button>
-      </div>
-    </header>
-  );
 }
 
 export default function App() {
@@ -261,6 +172,7 @@ export default function App() {
   const [liveState, setLiveState] = useState<'live' | 'off'>('off');
   const [metrics, setMetrics] = useState<MetricsResult | null>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  const [locked, setLocked] = useState(() => Boolean(loadSettings().lock));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [portForwardOpen, setPortForwardOpen] = useState(false);
@@ -289,6 +201,8 @@ export default function App() {
   const [sshSplitDir, setSshSplitDir] = useState<'vertical' | 'horizontal'>('vertical');
   const [sshSplitRatio, setSshSplitRatio] = useState(0.5);
   const [sshSyncInput, setSshSyncInput] = useState(false);
+  const [sshBroadcastTargets, setSshBroadcastTargets] = useState<string[]>([]);
+  const [sshBroadcastMenu, setSshBroadcastMenu] = useState<{ x: number; y: number } | null>(null);
   const [sshPicker, setSshPicker] = useState(false);
   const [sshMaximized, setSshMaximized] = useState(false);
   const [layoutPrefs, setLayoutPrefs] = useState<LayoutPreferences>(loadLayoutPreferences);
@@ -370,6 +284,10 @@ export default function App() {
   }, [settings]);
 
   useEffect(() => {
+    if (!settings.lock && locked) setLocked(false);
+  }, [settings.lock, locked]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = Boolean(target?.closest?.('input, textarea, select, [contenteditable="true"]'));
@@ -446,6 +364,14 @@ export default function App() {
       setSshHosts([]);
     }
   }, []);
+
+  useEffect(() => {
+    const onHostsUpdated = () => {
+      void loadSshHosts();
+    };
+    window.addEventListener('k8s-console-ssh-hosts-updated', onHostsUpdated);
+    return () => window.removeEventListener('k8s-console-ssh-hosts-updated', onHostsUpdated);
+  }, [loadSshHosts]);
 
   const touchSshHost = (host: SshHost) => {
     void api.touchSshHost(host.id)
@@ -649,6 +575,13 @@ export default function App() {
     return () => window.removeEventListener('mousedown', dismiss);
   }, [folderConnectionMenu]);
 
+  useEffect(() => {
+    if (!sshBroadcastMenu) return;
+    const dismiss = () => setSshBroadcastMenu(null);
+    window.addEventListener('mousedown', dismiss);
+    return () => window.removeEventListener('mousedown', dismiss);
+  }, [sshBroadcastMenu]);
+
   const applyK8sTabs = (next: string[]) => {
     k8sTabsRef.current = next;
     setK8sTabs(next);
@@ -734,6 +667,7 @@ export default function App() {
     setSshSyncInput(false);
     const next = sshSessions.filter((s) => s.id !== id);
     setSshSessions(next);
+    setSshBroadcastTargets((prev) => prev.filter((target) => target !== id));
     if (activeSshId === id) setActiveSshId(next.length ? next[next.length - 1].id : null);
   };
 
@@ -857,6 +791,10 @@ export default function App() {
       item.id === connection.id ? { ...item, favorite: nextFavorite } : item
     )));
     toast('ok', nextFavorite ? `已收藏「${connection.host.name}」` : `已取消收藏「${connection.host.name}」`);
+  };
+
+  const toggleSshBroadcastTarget = (id: string) => {
+    setSshBroadcastTargets((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
   const editFolderConnection = async (connection: FolderConnection) => {
@@ -1118,9 +1056,9 @@ export default function App() {
       isSearchMode
         ? [{ key: '__local-search', label: '本地文件搜索', group: '工具', icon: 'search' }]
         : isKvmMode
-        ? [{ key: '__kvm', label: '虚拟机管理', group: 'KVM', icon: 'services' }]
+        ? [{ key: '__kvm', label: '虚拟机管理', group: 'KVM', icon: 'kvm' }]
         : isSshMode
-        ? [{ key: '__ssh', label: '连接', group: '连接', icon: 'terminal' }]
+        ? [{ key: '__ssh', label: '连接', group: '连接', icon: 'connection' }]
         : [
             { key: 'overview', label: '集群概览', group: '集群', icon: 'overview' },
             { key: '__clusters', label: 'K8s 集群', group: '集群', icon: 'cluster' },
@@ -1392,6 +1330,15 @@ export default function App() {
       .catch((err: any) => toast('err', err.message ?? String(err)));
   };
 
+  const importOpenSshConfig = () => {
+    void api.sshImportOpenSsh()
+      .then((result) => {
+        toast('ok', `已导入 ${result.imported} 台 OpenSSH 主机，跳过 ${result.skipped} 项`);
+        void loadSshHosts();
+      })
+      .catch((err: any) => toast('err', err.message ?? String(err)));
+  };
+
   const openSshSessionInNewTab = (host: SshHost) => {
     touchSshHost(host);
     setMode('ssh');
@@ -1423,11 +1370,15 @@ export default function App() {
         onContextMenu={openHostContextMenu}
         onToggleFavorite={(host) => void toggleSshFavorite(host)}
         onDetails={openSshHostDetail}
+        onImport={importOpenSshConfig}
         extraConnectionCount={folderConnections.length}
     />
   );
 
   const sshFolderTree = buildSshFolderTree(sshFolders, sshHosts, folderConnections, sshQuery);
+  const sshBroadcastRecipients = sshBroadcastTargets.filter((id) => (
+    sshSessions.some((session) => session.id === id) || sshSplit?.id === id
+  ));
   const sshFavoriteHosts = sshHosts.filter((host) => host.favorite);
   const favoriteFolderConnections = folderConnections.filter((connection) => connection.favorite);
   const sshRecentHosts = sshHosts
@@ -1664,6 +1615,7 @@ export default function App() {
       onToggleTheme={() => setSettings({ ...settings, theme: resolvedTheme(settings.theme) === 'dark' ? 'white' : 'dark' })}
       onOpenPalette={() => setPaletteOpen(true)}
       onOpenSettings={() => setSettingsOpen(true)}
+      onLock={settings.lock ? () => setLocked(true) : undefined}
       showSidebarToggle={mode !== 'ssh' || !sshTerminalExpanded}
       sidebarCollapsed={activeSidebar.collapsed}
       onToggleSidebar={toggleSidebar}
@@ -1706,6 +1658,7 @@ export default function App() {
         {sshDialog && (
           <SshHostDialog
             host={sshDialog.host}
+            hosts={sshHosts}
             initialGroup={sshDialog.group}
             secureStorage={sshSecureStorage}
             folders={sshFolders}
@@ -2103,6 +2056,12 @@ export default function App() {
                       setSshSyncInput(false);
                       setActiveSshId(session.id);
                     }}
+                    onMouseDown={(event) => {
+                      if (event.button === 1 && event.altKey) {
+                        event.preventDefault();
+                        if (!session.kind || session.kind === 'ssh') toggleSshBroadcastTarget(session.id);
+                      }
+                    }}
                 >
                   <Icon name="terminal" size={12} />
                   <span className="ssh-tab-name">{session.kind === 'local' ? '本地终端' : session.host.name}</span>
@@ -2132,6 +2091,19 @@ export default function App() {
                   <input type="checkbox" checked={sshSyncInput} onChange={(e) => setSshSyncInput(e.target.checked)} />
                   同步输入
                 </label>
+              )}
+              {sshSessions.some((session) => !session.kind || session.kind === 'ssh') && (
+                <button
+                  className={`btn tiny ssh-broadcast-btn ${sshBroadcastRecipients.length ? 'primary' : ''}`}
+                  title="广播输入：将当前终端的输入发送到选中的 SSH 会话"
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setSshBroadcastMenu((prev) => (prev ? null : clampMenuPosition(rect.left, rect.bottom + 4, 260, 320)));
+                  }}
+                >
+                  <Icon name="broadcast" size={13} />
+                  广播输入{sshBroadcastRecipients.length ? ` (${sshBroadcastRecipients.length})` : ''}
+                </button>
               )}
               <div className="ssh-tabs-spacer" />
               <button
@@ -2232,6 +2204,8 @@ export default function App() {
                         }}
                         syncInput={sshSyncInput}
                         syncId={session.id}
+                        broadcastEnabled={sshBroadcastRecipients.length > 0}
+                        broadcastTargets={sshBroadcastRecipients}
                         onSplit={
                           sshSplit
                             ? undefined
@@ -2267,6 +2241,8 @@ export default function App() {
                       appearance={terminalAppearance}
                       syncInput={sshSyncInput}
                       syncId={sshSplit.id}
+                      broadcastEnabled={sshBroadcastRecipients.length > 0}
+                      broadcastTargets={sshBroadcastRecipients}
                       onToggleFullscreen={() => setSshMaximized((v) => !v)}
                       onOpenAppearance={() => setSettingsOpen(true)}
                       onUnsplit={() => {
@@ -2786,6 +2762,47 @@ export default function App() {
         </div>
       )}
 
+      {sshBroadcastMenu && (
+        <div
+          className="ssh-broadcast-pop"
+          style={{ left: sshBroadcastMenu.x, top: sshBroadcastMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <div className="ssh-broadcast-head">
+            <b>广播输入目标</b>
+            <span className="muted">Alt + 鼠标中键可快速切换</span>
+          </div>
+          <div className="ssh-broadcast-list">
+            {sshSessions
+              .filter((session) => !session.kind || session.kind === 'ssh')
+              .map((session) => (
+                <label className="ssh-broadcast-item" key={session.id}>
+                  <input
+                    type="checkbox"
+                    checked={sshBroadcastRecipients.includes(session.id)}
+                    onChange={() => toggleSshBroadcastTarget(session.id)}
+                  />
+                  <span>{session.host.name}</span>
+                </label>
+              ))}
+            {sshSplit && (
+              <label className="ssh-broadcast-item" key={sshSplit.id}>
+                <input
+                  type="checkbox"
+                  checked={sshBroadcastRecipients.includes(sshSplit.id)}
+                  onChange={() => toggleSshBroadcastTarget(sshSplit.id)}
+                />
+                <span>{sshSplit.host.name}（分屏）</span>
+              </label>
+            )}
+          </div>
+          <div className="ssh-broadcast-actions">
+            <button className="btn tiny" type="button" onClick={() => setSshBroadcastTargets([])}>清空</button>
+            <button className="btn tiny primary" type="button" onClick={() => setSshBroadcastMenu(null)}>完成</button>
+          </div>
+        </div>
+      )}
+
       {sshFolderMenu && (
         <div
           className="new-session-menu ssh-folder-menu"
@@ -2835,6 +2852,7 @@ export default function App() {
         (connectionDialog.kind === 'tunnel' ? (
           <SshTunnelDialog
             key={connectionDialog.connection?.id ?? 'new-tunnel'}
+            hosts={sshHosts}
             initialHost={connectionDialog.connection?.host}
             initialOptions={connectionDialog.connection?.options}
             onClose={() => setConnectionDialog(null)}
@@ -2907,6 +2925,7 @@ export default function App() {
       )}
 
       {settingsOpen && <SettingsDialog settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
+      {locked && settings.lock && <AppLockScreen lock={settings.lock} onUnlock={() => setLocked(false)} />}
 
       {portForwardOpen && (
         <Suspense fallback={<div className="kvm-loading">正在加载端口转发…</div>}>
@@ -2936,8 +2955,9 @@ export default function App() {
       )}
 
       {sshDialog && (
-        <SshHostDialog
-          host={sshDialog.host}
+          <SshHostDialog
+            host={sshDialog.host}
+            hosts={sshHosts}
           initialGroup={sshDialog.group}
           secureStorage={sshSecureStorage}
           folders={sshFolders}

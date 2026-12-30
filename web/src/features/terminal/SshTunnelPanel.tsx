@@ -3,6 +3,8 @@ import { api } from '../../api';
 import { copyText } from '../../clipboard';
 
 interface TunnelOptions {
+  mode?: 'local' | 'remote' | 'dynamic';
+  hostId?: string;
   host: string;
   port: number;
   username: string;
@@ -10,6 +12,7 @@ interface TunnelOptions {
   localPort?: number;
   remoteHost: string;
   remotePort: number;
+  remoteListenPort?: number;
 }
 
 interface Props {
@@ -93,7 +96,7 @@ export function SshTunnelPanel({ options, visible = true, onClose }: Props) {
       }
       wsRef.current = null;
     };
-  }, [attempt, options.host, options.port, options.username, options.password, options.localPort, options.remoteHost, options.remotePort]);
+  }, [attempt, options.host, options.port, options.username, options.password, options.localPort, options.remoteHost, options.remotePort, options.remoteListenPort, options.mode]);
 
   useEffect(() => {
     if (visible) {
@@ -102,6 +105,9 @@ export function SshTunnelPanel({ options, visible = true, onClose }: Props) {
   }, [visible]);
 
   const address = localPort ? `127.0.0.1:${localPort}` : '';
+  const remoteListen = options.mode === 'remote' && options.remoteListenPort
+    ? `127.0.0.1:${options.remoteListenPort}`
+    : '';
   const stop = () => {
     try {
       wsRef.current?.send(JSON.stringify({ type: 'stop' }));
@@ -117,7 +123,7 @@ export function SshTunnelPanel({ options, visible = true, onClose }: Props) {
     <div className="ssh-view tunnel-view">
       <header className="ssh-head">
         <div>
-          <div className="eyebrow">SSH 隧道</div>
+              <div className="eyebrow">SSH 隧道 · {options.mode === 'remote' ? '远程转发' : options.mode === 'dynamic' ? '动态 SOCKS5' : '本地转发'}</div>
           <h2>
             {options.username}@{options.host}:{options.port}{' '}
             <span className="muted mono-sm">→ {options.remoteHost}:{options.remotePort}</span>
@@ -136,16 +142,29 @@ export function SshTunnelPanel({ options, visible = true, onClose }: Props) {
       <div className="tunnel-body">
         <div className="tunnel-card">
           <div className="tunnel-row"><span>SSH 主机</span><b>{options.username}@{options.host}:{options.port}</b></div>
-          <div className="tunnel-row"><span>远程目标</span><b>{options.remoteHost}:{options.remotePort}</b></div>
-          <div className="tunnel-row"><span>本地监听</span><b className="mono-sm">{address || (status === 'ready' ? '—' : '等待分配…')}</b></div>
-          {address && (
+          {options.mode === 'remote' ? (
+            <>
+              <div className="tunnel-row"><span>远程监听</span><b className="mono-sm">{remoteListen || '未配置'}</b></div>
+              <div className="tunnel-row"><span>本地目标</span><b>{options.remoteHost}:{options.remotePort}</b></div>
+            </>
+          ) : options.mode === 'dynamic' ? (
+            <div className="tunnel-row"><span>本地 SOCKS5</span><b className="mono-sm">{address || (status === 'ready' ? '—' : '等待分配…')}</b></div>
+          ) : (
+            <>
+              <div className="tunnel-row"><span>远程目标</span><b>{options.remoteHost}:{options.remotePort}</b></div>
+              <div className="tunnel-row"><span>本地监听</span><b className="mono-sm">{address || (status === 'ready' ? '—' : '等待分配…')}</b></div>
+            </>
+          )}
+          {address && options.mode !== 'remote' && (
             <div className="tunnel-actions">
               <button className="btn tiny primary" onClick={() => void copyText(address)}>复制本地地址</button>
-              <button className="btn tiny" onClick={() => window.open(`http://${address}`, '_blank', 'noopener')}>在浏览器打开</button>
+              {options.mode !== 'dynamic' && <button className="btn tiny" onClick={() => window.open(`http://${address}`, '_blank', 'noopener')}>在浏览器打开</button>}
             </div>
           )}
           <p className="muted tunnel-hint">
-            本地端口只监听 127.0.0.1。关闭此标签或点击停止会结束本地转发；密码不会保存到磁盘。
+            {options.mode === 'remote'
+              ? '远程监听端口由远端 SSH 主机开放，再转发到本机目标。关闭此标签或点击停止会结束转发；密码不会保存到磁盘。'
+              : '本地监听只使用 127.0.0.1。关闭此标签或点击停止会结束转发；密码不会保存到磁盘。'}
           </p>
         </div>
       </div>

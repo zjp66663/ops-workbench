@@ -4,6 +4,7 @@ import type { Settings } from './settings';
 import { APP_THEMES, DEFAULT_SETTINGS, resolvedTheme } from './settings';
 import { TERMINAL_THEME_OPTIONS, resolveTerminalTheme } from './features/terminal/appearance';
 import { AiSettingsSection } from './features/ai/AiSettingsSection';
+import { createAppLock } from './features/security/appLock';
 
 interface Props {
   settings: Settings;
@@ -17,12 +18,21 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagError, setDiagError] = useState('');
   const [activeSection, setActiveSection] = useState('settings-appearance');
+  const [lockPassword, setLockPassword] = useState('');
+  const [lockPasswordConfirm, setLockPasswordConfirm] = useState('');
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState('');
+  const [backupPassword, setBackupPassword] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMessage, setBackupMessage] = useState('');
+  const [backupError, setBackupError] = useState('');
   const sections = [
     { id: 'settings-appearance', label: '外观' },
     { id: 'settings-startup', label: '启动与刷新' },
     { id: 'settings-logs', label: '日志与 Shell' },
     { id: 'settings-terminal', label: '终端外观' },
     { id: 'settings-ai', label: 'AI 助手' },
+    { id: 'settings-security', label: '安全' },
     { id: 'settings-diagnostics', label: '权限诊断' },
     { id: 'settings-about', label: '关于' },
   ];
@@ -41,6 +51,91 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
       setDiagError(err.message ?? String(err));
     } finally {
       setDiagBusy(false);
+    }
+  };
+
+  const enableLock = async () => {
+    setLockError('');
+    if (lockPassword.length < 4) {
+      setLockError('应用锁密码至少需要 4 个字符。');
+      return;
+    }
+    if (lockPassword !== lockPasswordConfirm) {
+      setLockError('两次输入的密码不一致。');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      const lock = await createAppLock(lockPassword);
+      update({ lock });
+      setLockPassword('');
+      setLockPasswordConfirm('');
+    } catch (error: any) {
+      setLockError(error?.message ?? String(error));
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const disableLock = () => {
+    setLockError('');
+    update({ lock: undefined });
+    setLockPassword('');
+    setLockPasswordConfirm('');
+  };
+
+  const exportSshBackup = async () => {
+    setBackupMessage('');
+    setBackupError('');
+    if (backupPassword.length < 4) {
+      setBackupError('备份密码至少需要 4 个字符。');
+      return;
+    }
+    const desktop = (window as any).desktop as { saveFile?: (options: any) => Promise<string> } | undefined;
+    if (!desktop?.saveFile) {
+      setBackupError('当前环境不支持保存文件，请使用桌面版。');
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const envelope = await api.sshExportConfig(backupPassword);
+      const saved = await desktop.saveFile({
+        title: '导出 SSH 配置加密备份',
+        defaultPath: `ops-workbench-ssh-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        content: JSON.stringify(envelope, null, 2),
+      });
+      if (saved) setBackupMessage(`已导出到 ${saved}`);
+    } catch (error: any) {
+      setBackupError(error?.message ?? String(error));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const importSshBackup = async () => {
+    setBackupMessage('');
+    setBackupError('');
+    if (!backupPassword) {
+      setBackupError('请输入备份密码。');
+      return;
+    }
+    const desktop = (window as any).desktop as { readFile?: (options: any) => Promise<string> } | undefined;
+    if (!desktop?.readFile) {
+      setBackupError('当前环境不支持读取文件，请使用桌面版。');
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const content = await desktop.readFile({ title: '导入 SSH 配置加密备份' });
+      if (!content) return;
+      const envelope = JSON.parse(content);
+      const result = await api.sshImportConfig(backupPassword, envelope);
+      setBackupMessage(`已导入 ${result.hosts} 台 SSH 主机、${result.folders} 个文件夹。`);
+      window.dispatchEvent(new CustomEvent('k8s-console-ssh-hosts-updated'));
+    } catch (error: any) {
+      setBackupError(error?.message ?? String(error));
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -382,6 +477,56 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
 
           <AiSettingsSection hidden={activeSection !== 'settings-ai'} />
 
+          <section className="setting-section" id="settings-security" hidden={activeSection !== 'settings-security'}>
+            <h3>应用锁</h3>
+            <div className="setting-hint">
+              {settings.lock
+                ? '应用锁已启用。下次启动或点击标题栏锁定按钮后需要输入密码。'
+                : '设置一个本地应用锁密码，用于离开电脑时快速锁定工作台。'}
+            </div>
+            <div className="form-grid">
+              <label className="form-field">
+                <span className="connect-label">{settings.lock ? '新密码（修改时填写）' : '应用锁密码'}</span>
+                <input className="field" type="password" autoComplete="new-password" value={lockPassword} onChange={(event) => setLockPassword(event.target.value)} />
+              </label>
+              <label className="form-field">
+                <span className="connect-label">确认密码</span>
+                <input className="field" type="password" autoComplete="new-password" value={lockPasswordConfirm} onChange={(event) => setLockPasswordConfirm(event.target.value)} />
+              </label>
+            </div>
+            {lockError && <div className="setting-hint error-text">{lockError}</div>}
+            <div className="ai-settings-actions">
+              {settings.lock && <button className="btn" type="button" disabled={lockBusy} onClick={disableLock}>关闭应用锁</button>}
+              <button className="btn primary" type="button" disabled={lockBusy || !lockPassword} onClick={() => void enableLock()}>
+                {lockBusy ? '处理中…' : settings.lock ? '修改应用锁' : '启用应用锁'}
+              </button>
+            </div>
+            <div className="setting-divider" />
+            <h3>SSH 配置加密备份</h3>
+            <div className="setting-hint">
+              导出 SSH 主机和文件夹配置，使用密码加密备份文件；不包含已保存的密码、私钥文件和口令。
+            </div>
+            <div className="form-grid">
+              <label className="form-field form-wide">
+                <span className="connect-label">备份密码</span>
+                <input
+                  className="field"
+                  type="password"
+                  autoComplete="new-password"
+                  value={backupPassword}
+                  onChange={(event) => setBackupPassword(event.target.value)}
+                  placeholder="至少 4 个字符"
+                />
+              </label>
+            </div>
+            {backupError && <div className="setting-hint error-text">{backupError}</div>}
+            {backupMessage && <div className="setting-hint ok-text">{backupMessage}</div>}
+            <div className="ai-settings-actions">
+              <button className="btn" type="button" disabled={backupBusy} onClick={() => void importSshBackup()}>导入备份</button>
+              <button className="btn primary" type="button" disabled={backupBusy} onClick={() => void exportSshBackup()}>导出加密备份</button>
+            </div>
+          </section>
+
           <section className="setting-section" id="settings-diagnostics" hidden={activeSection !== 'settings-diagnostics'}>
             <h3>权限诊断</h3>
             <div className="setting-row">
@@ -414,7 +559,7 @@ export function SettingsDialog({ settings, onChange, onClose }: Props) {
           <section className="setting-section" id="settings-about" hidden={activeSection !== 'settings-about'}>
             <h3>关于</h3>
             <div className="setting-row">
-              <div className="setting-label">运维工作台 1.2.6</div>
+              <div className="setting-label">运维工作台 1.2.7</div>
               <div className="setting-hint">桌面版内置本地服务；地址与凭据只在本机内存，集群路径登记保存在 ~/.k8s-console/clusters.json</div>
             </div>
             <div className="setting-row">

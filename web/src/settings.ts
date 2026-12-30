@@ -57,6 +57,8 @@ export interface Settings {
   terminalScrollback: number;
   /** 终端关键词 / IP / 数值语法高亮 */
   terminalHighlight: boolean;
+  /** 应用锁（本地密码哈希） */
+  lock?: { salt: string; hash: string; iterations: number };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -126,6 +128,9 @@ export function loadSettings(): Settings {
       merged.terminalScrollback = parsed.terminalScrollback;
     }
     if (typeof parsed?.terminalHighlight === 'boolean') merged.terminalHighlight = parsed.terminalHighlight;
+    if (parsed?.lock && typeof parsed.lock.salt === 'string' && typeof parsed.lock.hash === 'string' && Number.isInteger(parsed.lock.iterations)) {
+      merged.lock = { salt: parsed.lock.salt, hash: parsed.lock.hash, iterations: parsed.lock.iterations };
+    }
     return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };

@@ -17,14 +17,19 @@ import { buildBackup, crdDefs, restoreBackup, type BackupOptions } from './backu
 import {
   canStoreSecrets,
   createSshFolder,
+  exportSshConfig,
   deleteSshFolder,
   forgetSshFingerprint,
   handleSshWebSocket,
   listSshFolders,
+  listSshKeyFiles,
   listSshHosts,
   removeSshHost,
   renameSshFolder,
   touchSshHost,
+  testSshHostConnection,
+  importSshConfig,
+  importOpenSshConfig,
   upsertSshHost,
 } from './ssh.ts';
 import { aiChat, aiChatStream, appendAiAudit, publicAiConfig, setAiConfig } from './ai.ts';
@@ -358,6 +363,43 @@ async function handleApi(
       } catch (err) {
         throw new HttpError(400, errorMessage(err));
       }
+    }
+  }
+
+  if (path === '/api/ssh/test' && method === 'POST') {
+    const body = await readJson(req);
+    const hostId = String(body?.hostId ?? '').trim();
+    if (!hostId) return sendJson(res, 400, { error: '缺少 hostId。' });
+    return sendJson(res, 200, await testSshHostConnection(hostId));
+  }
+
+  if (path === '/api/ssh/keys' && method === 'GET') {
+    return sendJson(res, 200, { keys: listSshKeyFiles() });
+  }
+
+  if (path === '/api/ssh/config/export' && method === 'POST') {
+    const body = await readJson(req);
+    try {
+      return sendJson(res, 200, exportSshConfig(String(body?.password ?? '')));
+    } catch (err) {
+      throw new HttpError(400, errorMessage(err));
+    }
+  }
+
+  if (path === '/api/ssh/config/import' && method === 'POST') {
+    const body = await readJson(req);
+    try {
+      return sendJson(res, 200, importSshConfig(String(body?.password ?? ''), body?.envelope));
+    } catch (err) {
+      throw new HttpError(400, errorMessage(err));
+    }
+  }
+
+  if (path === '/api/ssh/config/import-openssh' && method === 'POST') {
+    try {
+      return sendJson(res, 200, importOpenSshConfig());
+    } catch (err) {
+      throw new HttpError(400, errorMessage(err));
     }
   }
 

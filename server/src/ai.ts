@@ -6,10 +6,39 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { getSecretCrypto } from './ssh.ts';
 
-interface AiConfigFile {
+interface AiModelFile {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+interface AiProviderFile {
+  id: string;
+  name: string;
+  protocol: string;
   baseUrl: string;
-  model: string;
   apiKeyEnc?: string;
+  models: AiModelFile[];
+}
+
+interface AiConfigFile {
+  version: 2;
+  providers: AiProviderFile[];
+  activeProviderId?: string;
+  activeModelId?: string;
+  // 兼容旧版本读取的镜像字段
+  baseUrl?: string;
+  model?: string;
+  apiKeyEnc?: string;
+}
+
+export interface AiProviderPublic {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  models: AiModelFile[];
 }
 
 export interface AiPublicConfig {
@@ -17,56 +46,175 @@ export interface AiPublicConfig {
   model: string;
   hasApiKey: boolean;
   secureStorage: boolean;
+  providers: AiProviderPublic[];
+  activeProviderId?: string;
+  activeModelId?: string;
 }
 
 function configFile(): string {
   return process.env.K8S_CONSOLE_AI_FILE || join(homedir(), '.k8s-console', 'ai-config.json');
 }
 
+function normalizeModel(value: any, fallbackId: string): AiModelFile | null {
+  const name = String(value?.name ?? '').trim();
+  if (!name) return null;
+  return {
+    id: String(value?.id ?? '').trim() || fallbackId,
+    name,
+    enabled: value?.enabled !== false,
+  };
+}
+
+function normalizeProvider(value: any, index: number): AiProviderFile | null {
+  if (!value || typeof value !== 'object') return null;
+  const baseUrl = String(value.baseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return null;
+  const models = Array.isArray(value.models)
+    ? value.models.map((model: any, modelIndex: number) => normalizeModel(model, `model-${index}-${modelIndex}`)).filter(Boolean) as AiModelFile[]
+    : [];
+  return {
+    id: String(value.id ?? '').trim() || `provider-${Date.now()}-${index}`,
+    name: String(value.name ?? '').trim() || `供应商 ${index + 1}`,
+    protocol: String(value.protocol ?? '').trim() || 'openai-chat-completions',
+    baseUrl,
+    apiKeyEnc: typeof value.apiKeyEnc === 'string' ? value.apiKeyEnc : undefined,
+    models,
+  };
+}
+
+function chooseActive(providers: AiProviderFile[], activeProviderId?: string, activeModelId?: string): {
+  activeProviderId?: string;
+  activeModelId?: string;
+} {
+  const provider = providers.find((item) => item.id === activeProviderId)
+    ?? providers.find((item) => item.models.some((model) => model.enabled))
+    ?? providers[0];
+  if (!provider) return {};
+  const model = provider.models.find((item) => item.id === activeModelId && item.enabled)
+    ?? provider.models.find((item) => item.enabled)
+    ?? provider.models[0];
+  return {
+    activeProviderId: provider.id,
+    activeModelId: model?.id,
+  };
+}
+
 function loadConfig(): AiConfigFile {
   try {
     const data = JSON.parse(readFileSync(configFile(), 'utf8'));
-    return {
-      baseUrl: typeof data?.baseUrl === 'string' ? data.baseUrl : '',
-      model: typeof data?.model === 'string' ? data.model : '',
-      apiKeyEnc: typeof data?.apiKeyEnc === 'string' ? data.apiKeyEnc : undefined,
-    };
+    if (Array.isArray(data?.providers)) {
+      const providers = data.providers.map(normalizeProvider).filter(Boolean) as AiProviderFile[];
+      const active = chooseActive(providers, data.activeProviderId, data.activeModelId);
+      return { version: 2, providers, ...active };
+    }
+    if (typeof data?.baseUrl === 'string' && data.baseUrl && typeof data?.model === 'string' && data.model) {
+      const provider: AiProviderFile = {
+        id: 'default',
+        name: '默认供应商',
+        protocol: 'openai-chat-completions',
+        baseUrl: data.baseUrl,
+        apiKeyEnc: typeof data.apiKeyEnc === 'string' ? data.apiKeyEnc : undefined,
+        models: [{ id: 'default-model', name: data.model, enabled: true }],
+      };
+      return { version: 2, providers: [provider], activeProviderId: provider.id, activeModelId: provider.models[0].id };
+    }
   } catch {
-    return { baseUrl: '', model: '' };
+    /* 首次运行 */
   }
+  return { version: 2, providers: [] };
 }
 
 function saveConfig(cfg: AiConfigFile): void {
+  const activeProvider = cfg.providers.find((provider) => provider.id === cfg.activeProviderId);
+  const activeModel = activeProvider?.models.find((model) => model.id === cfg.activeModelId);
+  const persisted: AiConfigFile = {
+    ...cfg,
+    baseUrl: activeProvider?.baseUrl,
+    model: activeModel?.name,
+    apiKeyEnc: activeProvider?.apiKeyEnc,
+  };
   const file = configFile();
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
+  writeFileSync(file, JSON.stringify(persisted, null, 2), 'utf8');
 }
 
 export function publicAiConfig(): AiPublicConfig {
   const cfg = loadConfig();
+  const activeProvider = cfg.providers.find((provider) => provider.id === cfg.activeProviderId);
+  const activeModel = activeProvider?.models.find((model) => model.id === cfg.activeModelId);
   return {
-    baseUrl: cfg.baseUrl,
-    model: cfg.model,
-    hasApiKey: Boolean(cfg.apiKeyEnc),
+    baseUrl: activeProvider?.baseUrl ?? '',
+    model: activeModel?.name ?? '',
+    hasApiKey: Boolean(activeProvider?.apiKeyEnc),
     secureStorage: Boolean(getSecretCrypto()?.available),
+    providers: cfg.providers.map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      protocol: provider.protocol,
+      baseUrl: provider.baseUrl,
+      hasApiKey: Boolean(provider.apiKeyEnc),
+      models: provider.models,
+    })),
+    activeProviderId: cfg.activeProviderId,
+    activeModelId: cfg.activeModelId,
   };
 }
 
 export function setAiConfig(input: any): AiPublicConfig {
+  if (Array.isArray(input?.providers)) {
+    const current = loadConfig();
+    const existing = new Map(current.providers.map((provider) => [provider.id, provider]));
+    const providers: AiProviderFile[] = [];
+    for (let index = 0; index < input.providers.length; index += 1) {
+      const raw = input.providers[index];
+      const normalized = normalizeProvider(raw, index);
+      if (!normalized) throw new Error('请填写以 http:// 或 https:// 开头的 API 地址。');
+      const previous = existing.get(normalized.id);
+      let apiKeyEnc = previous?.apiKeyEnc;
+      if (raw?.clearApiKey === true) {
+        apiKeyEnc = undefined;
+      } else if (typeof raw?.apiKey === 'string' && raw.apiKey.trim()) {
+        const crypto = getSecretCrypto();
+        if (!crypto?.available) throw new Error('当前运行环境不支持安全保存 API Key（仅桌面版可用）。');
+        apiKeyEnc = crypto.encrypt(raw.apiKey.trim());
+      }
+      providers.push({ ...normalized, apiKeyEnc });
+    }
+    const active = chooseActive(providers, input?.activeProviderId, input?.activeModelId);
+    const cfg: AiConfigFile = { version: 2, providers, ...active };
+    saveConfig(cfg);
+    return publicAiConfig();
+  }
   const baseUrl = String(input?.baseUrl ?? '').trim().replace(/\/+$/, '');
   const model = String(input?.model ?? '').trim();
   if (!baseUrl) throw new Error('请填写 API 地址（例如 https://api.openai.com/v1）。');
   if (!/^https?:\/\//i.test(baseUrl)) throw new Error('API 地址需要以 http:// 或 https:// 开头。');
   if (!model) throw new Error('请填写模型名称。');
   const current = loadConfig();
-  const cfg: AiConfigFile = { baseUrl, model, apiKeyEnc: current.apiKeyEnc };
+  const provider = current.providers[0] ?? {
+    id: 'default',
+    name: '默认供应商',
+    protocol: 'openai-chat-completions',
+    baseUrl,
+    models: [],
+  };
+  let apiKeyEnc = provider.apiKeyEnc;
   if (input?.clearApiKey === true) {
-    cfg.apiKeyEnc = undefined;
+    apiKeyEnc = undefined;
   } else if (typeof input?.apiKey === 'string' && input.apiKey.trim()) {
     const crypto = getSecretCrypto();
     if (!crypto?.available) throw new Error('当前运行环境不支持安全保存 API Key（仅桌面版可用）。');
-    cfg.apiKeyEnc = crypto.encrypt(input.apiKey.trim());
+    apiKeyEnc = crypto.encrypt(input.apiKey.trim());
   }
+  const modelEntry = provider.models.find((item) => item.name === model) ?? { id: `model-${Date.now()}`, name: model, enabled: true };
+  const nextProvider: AiProviderFile = {
+    ...provider,
+    baseUrl,
+    models: provider.models.some((item) => item.name === model) ? provider.models : [...provider.models, modelEntry],
+    apiKeyEnc,
+  };
+  const providers = current.providers.length ? [nextProvider, ...current.providers.slice(1)] : [nextProvider];
+  const cfg: AiConfigFile = { version: 2, providers, activeProviderId: nextProvider.id, activeModelId: modelEntry.id };
   saveConfig(cfg);
   return publicAiConfig();
 }
@@ -120,20 +268,34 @@ const AI_TOOLS = [
   },
 ];
 
-function decryptApiKey(cfg: AiConfigFile): string {
-  if (!cfg.apiKeyEnc) return '';
+function decryptApiKey(apiKeyEnc?: string): string {
+  if (!apiKeyEnc) return '';
   const crypto = getSecretCrypto();
   if (!crypto?.available) return '';
   try {
-    return crypto.decrypt(cfg.apiKeyEnc);
+    return crypto.decrypt(apiKeyEnc);
   } catch {
     return '';
   }
 }
 
-export async function aiChat(input: any): Promise<{ content: string; tool_calls: any[] }> {
+function resolveChatConfig(input: any): { baseUrl: string; model: string; apiKeyEnc?: string } {
   const cfg = loadConfig();
-  if (!cfg.baseUrl || !cfg.model) throw new Error('尚未配置 AI 模型，请先打开 AI 设置。');
+  const provider = cfg.providers.find((item) => item.id === input?.providerId)
+    ?? cfg.providers.find((item) => item.id === cfg.activeProviderId)
+    ?? cfg.providers[0];
+  if (!provider) throw new Error('尚未配置 AI 模型，请在设置 → AI 助手中添加供应商和模型。');
+  const model = provider.models.find((item) => item.id === input?.modelId && item.enabled)
+    ?? provider.models.find((item) => item.id === cfg.activeModelId && item.enabled)
+    ?? provider.models.find((item) => item.enabled)
+    ?? provider.models.find((item) => item.name);
+  if (!model || !model.name) throw new Error('尚未配置可用 AI 模型，请在设置 → AI 助手中添加并启用模型。');
+  return { baseUrl: provider.baseUrl, model: model.name, apiKeyEnc: provider.apiKeyEnc };
+}
+
+export async function aiChat(input: any): Promise<{ content: string; tool_calls: any[] }> {
+  const cfg = resolveChatConfig(input);
+  if (!cfg.baseUrl || !cfg.model) throw new Error('尚未配置 AI 模型，请在设置 → AI 助手中添加供应商和模型。');
   const history = Array.isArray(input?.messages) ? input.messages : [];
   const dialog: any[] = [];
   for (const message of history.slice(-48)) {
@@ -173,7 +335,7 @@ export async function aiChat(input: any): Promise<{ content: string; tool_calls:
       ? '\n\n【权限模式：完全权限】用户已明确授予完全权限：你可以自动执行任何命令，包括写文件、重启/停止服务、安装/卸载软件、删除等，无须再请求用户授权。请在动手前快速判断影响，尽量先备份或选择可回滚方案，并在最终回答中总结原因、处理步骤与风险。'
       : '';
   const system = `${AI_SYSTEM_PROMPT}${autoHint}${fullHint}${context ? `\n\n【终端最近输出】\n${context}` : ''}`;
-  const apiKey = decryptApiKey(cfg);
+  const apiKey = decryptApiKey(cfg.apiKeyEnc);
   const url = /\/chat\/completions$/.test(cfg.baseUrl) ? cfg.baseUrl : `${cfg.baseUrl}/chat/completions`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
@@ -224,8 +386,8 @@ export interface AiStreamEvent {
 
 /** 流式调用 OpenAI 兼容接口：把 content delta 实时回调，结束时汇总 tool_calls。 */
 export async function aiChatStream(input: any, onEvent: (event: AiStreamEvent) => void): Promise<{ content: string; tool_calls: any[] }> {
-  const cfg = loadConfig();
-  if (!cfg.baseUrl || !cfg.model) throw new Error('尚未配置 AI 模型，请先打开 AI 设置。');
+  const cfg = resolveChatConfig(input);
+  if (!cfg.baseUrl || !cfg.model) throw new Error('尚未配置 AI 模型，请在设置 → AI 助手中添加供应商和模型。');
   const history = Array.isArray(input?.messages) ? input.messages : [];
   const dialog: any[] = [];
   for (const message of history.slice(-48)) {
@@ -265,7 +427,7 @@ export async function aiChatStream(input: any, onEvent: (event: AiStreamEvent) =
       ? '\n\n【权限模式：完全权限】用户已明确授予完全权限：你可以自动执行任何命令，包括写文件、重启/停止服务、安装/卸载软件、删除等，无须再请求用户授权。请在动手前快速判断影响，尽量先备份或选择可回滚方案，并在最终回答中总结原因、处理步骤与风险。'
       : '';
   const system = `${AI_SYSTEM_PROMPT}${autoHint}${fullHint}${context ? `\n\n【终端最近输出】\n${context}` : ''}`;
-  const apiKey = decryptApiKey(cfg);
+  const apiKey = decryptApiKey(cfg.apiKeyEnc);
   const url = /\/chat\/completions$/.test(cfg.baseUrl) ? cfg.baseUrl : `${cfg.baseUrl}/chat/completions`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 180_000);

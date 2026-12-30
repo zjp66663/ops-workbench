@@ -28,6 +28,8 @@ interface Props {
   onOpenAppearance?: () => void;
   syncInput?: boolean;
   syncId?: string;
+  broadcastEnabled?: boolean;
+  broadcastTargets?: string[];
   onSplit?: (direction: 'vertical' | 'horizontal') => void;
   onUnsplit?: () => void;
 }
@@ -82,6 +84,8 @@ export function SshTerminal({
   onOpenAppearance,
   syncInput = false,
   syncId,
+  broadcastEnabled = false,
+  broadcastTargets = [],
   onSplit,
   onUnsplit,
 }: Props) {
@@ -92,6 +96,7 @@ export function SshTerminal({
   const [password, setPassword] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [retryCountdown, setRetryCountdown] = useState(0);
   const [sftpReady, setSftpReady] = useState(false);
   const [dockTab, setDockTab] = useState<'ai' | null>(null);
   const [serverDetailOpen, setServerDetailOpen] = useState(false);
@@ -102,12 +107,26 @@ export function SshTerminal({
   });
   const [quickOpen, setQuickOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchStatus, setSearchStatus] = useState('');
+  const [pendingPaste, setPendingPaste] = useState<string | null>(null);
   const [termMenu, setTermMenu] = useState<TermMenuState | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdValue, setCmdValue] = useState('');
   const [terminalInput, setTerminalInput] = useState('');
   const syncInputRef = useRef(false);
   syncInputRef.current = syncInput;
+  const broadcastEnabledRef = useRef(false);
+  broadcastEnabledRef.current = broadcastEnabled;
+  const broadcastTargetsRef = useRef<string[]>([]);
+  broadcastTargetsRef.current = broadcastTargets;
+  const broadcastInput = (data: string) => {
+    if (!broadcastEnabledRef.current || !syncId || !broadcastTargetsRef.current.length) return;
+    window.dispatchEvent(new CustomEvent('k8s-ssh-broadcast-input', {
+      detail: { from: syncId, data, targets: broadcastTargetsRef.current },
+    }));
+  };
   const cmdInputRef = useRef<HTMLInputElement>(null);
   const cmdHistoryIndexRef = useRef(-1);
   const { history: cmdHistory, record: recordCommand } = useCommandHistory(`ssh:${host.id}`);
@@ -120,6 +139,7 @@ export function SshTerminal({
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const highlighterRef = useRef<TerminalHighlighter | null>(null);
+  const searchIndexRef = useRef(-1);
   const fitRef = useRef<FitAddon | null>(null);
   const hostElRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef<string[]>([]);
@@ -127,12 +147,44 @@ export function SshTerminal({
   const reqPendingRef = useRef(new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>());
   const aiPendingRef = useRef(new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>());
   const autoSavedTriedRef = useRef(false);
+  const intentionalCloseRef = useRef(false);
+  const remoteExitRef = useRef(false);
+  const connectedOnceRef = useRef(false);
+  const authFailedRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
   const transcriptRef = useRef('');
   const phaseRef = useRef<Phase>(phase);
   phaseRef.current = phase;
 
+  useEffect(() => {
+    if (retryCountdown <= 0) return;
+    const timer = window.setInterval(() => {
+      setRetryCountdown((value) => Math.max(0, value - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [retryCountdown]);
+
+  const scheduleReconnect = () => {
+    if (intentionalCloseRef.current || remoteExitRef.current || authFailedRef.current || !connectedOnceRef.current) return;
+    if (retryTimerRef.current !== null) return;
+    const delay = Math.min(30_000, 2_000 * (2 ** reconnectAttemptRef.current));
+    reconnectAttemptRef.current += 1;
+    setRetryCountdown(Math.ceil(delay / 1000));
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = null;
+      setRetryCountdown(0);
+      setError('');
+      setAttempt((value) => value + 1);
+    }, delay);
+  };
+
   // 建立 WebSocket；服务端发 ready 后等待前端发送凭据
   useEffect(() => {
+    intentionalCloseRef.current = false;
+    remoteExitRef.current = false;
+    authFailedRef.current = false;
+    autoSavedTriedRef.current = false;
     setPhase('connecting');
     setError('');
     setSftpReady(false);
@@ -147,6 +199,7 @@ export function SshTerminal({
       /* 等待服务端 ready */
     };
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return;
       let message: any;
       try {
         message = JSON.parse(String(event.data));
@@ -162,6 +215,9 @@ export function SshTerminal({
           setPhase('auth');
         }
       } else if (message.type === 'connected') {
+        connectedOnceRef.current = true;
+        reconnectAttemptRef.current = 0;
+        setRetryCountdown(0);
         setPhase('connected');
       } else if (message.type === 'data') {
         const text = String(message.data ?? '');
@@ -169,8 +225,12 @@ export function SshTerminal({
         if (termRef.current) termRef.current.write(text);
         else pendingRef.current.push(text);
       } else if (message.type === 'exit') {
+        remoteExitRef.current = message.clean !== false;
         setPhase('closed');
       } else if (message.type === 'error') {
+        if (/密码|认证|密钥|指纹|auth|fingerprint|private key/i.test(String(message.message ?? ''))) {
+          authFailedRef.current = true;
+        }
         setError(String(message.message ?? 'SSH 连接失败'));
         setPhase('error');
       } else if (message.type === 'sftp:ready') {
@@ -204,19 +264,27 @@ export function SshTerminal({
       }
     };
     ws.onerror = () => {
+      if (wsRef.current !== ws) return;
       if (phaseRef.current !== 'closed' && phaseRef.current !== 'error') {
         setError('WebSocket 连接失败');
         setPhase('error');
       }
     };
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
         for (const pending of reqPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
         reqPendingRef.current.clear();
         for (const pending of aiPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
         aiPendingRef.current.clear();
-        if (phaseRef.current !== 'error' && phaseRef.current !== 'closed') setPhase('closed');
+        if (!intentionalCloseRef.current && !remoteExitRef.current && connectedOnceRef.current) {
+          setPhase('closed');
+          scheduleReconnect();
+        } else if (phaseRef.current !== 'error' && phaseRef.current !== 'closed') {
+          setPhase('closed');
+        }
       };
     return () => {
+      intentionalCloseRef.current = true;
       for (const pending of reqPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
       reqPendingRef.current.clear();
       for (const pending of aiPendingRef.current.values()) pending.reject(new Error('SSH 会话已关闭'));
@@ -281,6 +349,10 @@ export function SshTerminal({
 
   const pasteTerminalText = (text: string) => {
     if (!text || phaseRef.current !== 'connected') return;
+    if (text.includes('\n') || text.length > 300) {
+      setPendingPaste(text);
+      return;
+    }
     termRef.current?.paste(text);
     termRef.current?.focus();
   };
@@ -291,6 +363,32 @@ export function SshTerminal({
     if (text) pasteTerminalText(text);
   };
 
+  const searchTerminal = (direction: 1 | -1 = 1) => {
+    const term = termRef.current;
+    const query = searchQuery.trim().toLowerCase();
+    if (!term || !query) return;
+    const buffer = term.buffer.active;
+    const matches: Array<{ line: number; column: number }> = [];
+    for (let line = 0; line < buffer.length; line += 1) {
+      const text = buffer.getLine(line)?.translateToString(true) ?? '';
+      const column = text.toLowerCase().indexOf(query);
+      if (column >= 0) matches.push({ line, column });
+    }
+    if (!matches.length) {
+      searchIndexRef.current = -1;
+      setSearchStatus('未找到');
+      return;
+    }
+    let index = searchIndexRef.current + direction;
+    if (index < 0) index = matches.length - 1;
+    if (index >= matches.length) index = 0;
+    searchIndexRef.current = index;
+    const match = matches[index];
+    term.scrollToLine(Math.max(0, match.line - Math.floor(term.rows / 2)));
+    term.select(match.column, match.line, searchQuery.trim().length);
+    setSearchStatus(`${index + 1}/${matches.length}`);
+  };
+
   const clearTerminalScreen = () => {
     const term = termRef.current;
     const ws = wsRef.current;
@@ -299,7 +397,19 @@ export function SshTerminal({
     term?.focus();
   };
 
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setRetryCountdown(0);
+  };
+
   const doReconnect = () => {
+    clearRetryTimer();
+    intentionalCloseRef.current = false;
+    remoteExitRef.current = false;
+    reconnectAttemptRef.current = 0;
     setPassword('');
     setPassphrase('');
     setError('');
@@ -328,6 +438,13 @@ export function SshTerminal({
       window.removeEventListener('blur', closeMenu);
     };
   }, [termMenu]);
+
+  useEffect(() => () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
 
   // 连接建立后挂载终端
   useEffect(() => {
@@ -371,6 +488,11 @@ export function SshTerminal({
         doReconnect();
         return false;
       }
+      if (key === 'f') {
+        event.preventDefault();
+        setSearchOpen(true);
+        return false;
+      }
       return true;
     });
     term.open(el);
@@ -400,6 +522,7 @@ export function SshTerminal({
       if (syncInputRef.current && syncId) {
         window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
       }
+      broadcastInput(data);
     });
     const sendResize = () => {
       try {
@@ -471,6 +594,19 @@ export function SshTerminal({
     return () => window.removeEventListener('k8s-ssh-sync-input', handler);
   }, [syncInput, syncId]);
 
+  useEffect(() => {
+    if (!syncId) return;
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ from: string; data: string; targets: string[] }>).detail;
+      if (!detail || detail.from === syncId || typeof detail.data !== 'string') return;
+      if (!Array.isArray(detail.targets) || !detail.targets.includes(syncId)) return;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data: detail.data }));
+    };
+    window.addEventListener('k8s-ssh-broadcast-input', handler);
+    return () => window.removeEventListener('k8s-ssh-broadcast-input', handler);
+  }, [syncId]);
+
   const submitAuth = () => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -484,6 +620,8 @@ export function SshTerminal({
   };
 
   const disconnect = () => {
+    intentionalCloseRef.current = true;
+    clearRetryTimer();
     const ws = wsRef.current;
     try {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'disconnect' }));
@@ -495,6 +633,10 @@ export function SshTerminal({
   };
 
   const reconnect = () => {
+    clearRetryTimer();
+    intentionalCloseRef.current = false;
+    remoteExitRef.current = false;
+    reconnectAttemptRef.current = 0;
     setPassword('');
     setPassphrase('');
     setError('');
@@ -556,6 +698,7 @@ export function SshTerminal({
     if (syncInputRef.current && syncId) {
       window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
     }
+    broadcastInput(data);
     recordCommand(command);
     captureRef.current.clear();
     setTerminalInput('');
@@ -586,6 +729,7 @@ export function SshTerminal({
     if (syncInputRef.current && syncId) {
       window.dispatchEvent(new CustomEvent('k8s-ssh-sync-input', { detail: { from: syncId, data } }));
     }
+    broadcastInput(data);
     captureRef.current.value = command;
     setTerminalInput(command);
     termRef.current?.focus();
@@ -635,8 +779,8 @@ export function SshTerminal({
             <h2>{host.name} <span className="muted mono-sm">{host.username}@{host.host}:{host.port}</span></h2>
           </div>
           <div className="ssh-head-actions">
-            <span className={`pill ${phase === 'connected' ? 'ok' : phase === 'error' ? 'bad' : 'muted'}`}>
-              {phase === 'connected' ? '已连接' : phase === 'error' ? '失败' : phase === 'closed' ? '已断开' : phase === 'auth' ? '等待认证' : '连接中'}
+            <span className={`pill ${phase === 'connected' ? 'ok' : phase === 'error' ? 'bad' : retryCountdown > 0 ? 'warn' : 'muted'}`}>
+              {phase === 'connected' ? '已连接' : phase === 'error' ? '失败' : phase === 'closed' ? (retryCountdown > 0 ? `自动重连 ${retryCountdown}s` : '已断开') : phase === 'auth' ? '等待认证' : '连接中'}
             </span>
             {phase === 'connected' && <button className="btn tiny" onClick={disconnect}>断开</button>}
             {phase === 'connected' && (
@@ -691,6 +835,17 @@ export function SshTerminal({
                       }}
                     >
                       快捷命令
+                    </button>
+                  )}
+                  {phase === 'connected' && (
+                    <button
+                      className="quick-item"
+                      onClick={() => {
+                        setSearchOpen(true);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      搜索终端
                     </button>
                   )}
                   {onToggleFullscreen && (
@@ -770,9 +925,50 @@ export function SshTerminal({
 
         {error && <div className="ssh-error error-text">{error}</div>}
 
+        {searchOpen && phase === 'connected' && (
+          <div className="ssh-search-bar">
+            <input
+              className="field"
+              autoFocus
+              placeholder="搜索终端内容"
+              value={searchQuery}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+                searchIndexRef.current = -1;
+                setSearchStatus('');
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  searchTerminal(event.shiftKey ? -1 : 1);
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setSearchOpen(false);
+                  termRef.current?.focus();
+                }
+              }}
+            />
+            <button className="btn tiny" type="button" onClick={() => searchTerminal(-1)} title="上一个">↑</button>
+            <button className="btn tiny" type="button" onClick={() => searchTerminal(1)} title="下一个">↓</button>
+            {searchStatus && <span className="muted">{searchStatus}</span>}
+            <button
+              className="btn tiny"
+              type="button"
+              onClick={() => {
+                setSearchOpen(false);
+                termRef.current?.focus();
+              }}
+            >
+              关闭
+            </button>
+          </div>
+        )}
+
         {phase === 'closed' && (
           <div className="ssh-closed">
-            <span className="muted">连接已断开</span>
+            <span className="muted">
+              {retryCountdown > 0 ? `连接已断开，将在 ${retryCountdown} 秒后自动重连` : '连接已断开'}
+            </span>
             <button className="btn tiny" onClick={reconnect}>重新连接</button>
           </div>
         )}
@@ -1103,6 +1299,35 @@ export function SshTerminal({
             onClose={() => setServerDetailOpen(false)}
             onRefresh={() => void serverMetrics.refresh()}
           />
+        )}
+        {pendingPaste !== null && (
+          <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setPendingPaste(null)}>
+            <div className="modal paste-confirm-modal" role="dialog" aria-label="确认粘贴">
+              <header>
+                <h2>确认粘贴多行内容</h2>
+                <button className="btn tiny" onClick={() => setPendingPaste(null)}>取消</button>
+              </header>
+              <div className="setting-hint">
+                即将粘贴 {pendingPaste.length.toLocaleString()} 个字符，包含 {pendingPaste.split('\n').length - 1} 个换行。多行内容可能立即执行多条命令。
+              </div>
+              <pre className="paste-confirm-preview">{pendingPaste.slice(0, 3000)}</pre>
+              <footer className="modal-footer">
+                <div className="spacer" />
+                <button className="btn" onClick={() => setPendingPaste(null)}>取消</button>
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    const text = pendingPaste;
+                    setPendingPaste(null);
+                    termRef.current?.paste(text);
+                    termRef.current?.focus();
+                  }}
+                >
+                  确认粘贴
+                </button>
+              </footer>
+            </div>
+          </div>
         )}
     </div>
   );

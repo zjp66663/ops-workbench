@@ -16,4 +16,14 @@ contextBridge.exposeInMainWorld('desktop', {
   openPath: (path) => ipcRenderer.invoke('file:open-path', path),
   showItemInFolder: (path) => ipcRenderer.invoke('file:show-in-folder', path),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
+  pickFile: (options) => ipcRenderer.invoke('dialog:pick-file', options),
+  saveFile: (options) => ipcRenderer.invoke('dialog:save-file', options),
+  readFile: (options) => ipcRenderer.invoke('dialog:read-file', options),
+  startUpdate: (payload) => ipcRenderer.invoke('update:start', payload),
+  installDownloadedUpdate: (path) => ipcRenderer.invoke('update:install', path),
+  onUpdateProgress: (callback) => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('update:progress', listener);
+    return () => ipcRenderer.removeListener('update:progress', listener);
+  },
 });

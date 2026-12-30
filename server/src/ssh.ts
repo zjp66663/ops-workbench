@@ -1,16 +1,21 @@
 // SSH 主机管理与交互式终端。主机元数据保存在 ~/.k8s-console/ssh-hosts.json；
 // 密码/私钥口令只在前端每次连接时提供，不写入磁盘（私钥认证除密钥文件路径）。
 
-import { promises as fsp, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { promises as fsp, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import * as ssh2 from 'ssh2';
 import type { SFTPWrapper } from 'ssh2';
 import type { WebSocket } from 'ws';
 
 // ssh2 是 CJS 包，Node 直接按 ESM 加载时命名导出检测可能不完整，统一走 default。
 const SshClient: typeof import('ssh2').Client = ((ssh2 as any).default ?? ssh2).Client;
+
+function sshAgentPath(): string {
+  return process.env.SSH_AUTH_SOCK
+    || (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : '');
+}
 
 export interface SshHost {
   id: string;
@@ -33,6 +38,10 @@ export interface SshHost {
   lastConnectedAt?: string;
   /** 私钥在本机的路径（仅 key 认证）。 */
   keyPath?: string;
+  /** 通过另一台已保存 SSH 主机作为跳板连接（支持多级链）。 */
+  jumpHostId?: string;
+  /** 使用本机系统 SSH Agent 完成认证。 */
+  useAgent?: boolean;
   /** 首次连接记录的主机密钥指纹（SHA256:...），之后连接时校验。 */
   fingerprint?: string;
   /** 是否有已保存的本机加密凭据（不返回明文）。 */
@@ -147,6 +156,170 @@ function saveStore(hosts: SshHost[]): void {
 
 export function listSshHosts(): SshHost[] {
   return loadStore().sort((a, b) => a.name.localeCompare(b.name)).map(withSavedSecret);
+}
+
+export function listSshKeyFiles(): Array<{ name: string; path: string; type: string }> {
+  const directory = join(homedir(), '.ssh');
+  try {
+    return readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.name.endsWith('.pub'))
+      .map((entry) => {
+        const file = join(directory, entry.name);
+        let header = '';
+        try {
+          header = readFileSync(file, 'utf8').slice(0, 200);
+        } catch {
+          return null;
+        }
+        const match = /-----BEGIN ([A-Z0-9 ]+) PRIVATE KEY-----/.exec(header);
+        if (!match && !/^(id_rsa|id_ed25519|id_ecdsa|id_dsa)$/.test(entry.name)) return null;
+        return {
+          name: entry.name,
+          path: file,
+          type: match?.[1] ?? 'PRIVATE KEY',
+        };
+      })
+      .filter((item): item is { name: string; path: string; type: string } => Boolean(item))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+export function exportSshConfig(password: string): any {
+  if (!password || password.length < 4) throw new Error('备份密码至少需要 4 个字符。');
+  const hosts = listSshHosts().map((host) => {
+    const { hasSavedSecret: _secret, ...metadata } = host;
+    return metadata;
+  });
+  const payload = JSON.stringify({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    hosts,
+    folders: listSshFolders(),
+  });
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const key = scryptSync(password, salt, 32);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+  return {
+    format: 'ops-workbench-ssh-backup',
+    version: 1,
+    kdf: 'scrypt',
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: encrypted.toString('base64'),
+  };
+}
+
+export function importSshConfig(password: string, envelope: any): { hosts: number; folders: number } {
+  if (!password) throw new Error('请输入备份密码。');
+  if (!envelope || envelope.format !== 'ops-workbench-ssh-backup' || envelope.version !== 1) {
+    throw new Error('不是有效的运维工作台 SSH 备份文件。');
+  }
+  try {
+    const key = scryptSync(password, Buffer.from(String(envelope.salt), 'base64'), 32);
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(String(envelope.iv), 'base64'));
+    decipher.setAuthTag(Buffer.from(String(envelope.tag), 'base64'));
+    const plain = Buffer.concat([decipher.update(Buffer.from(String(envelope.data), 'base64')), decipher.final()]).toString('utf8');
+    const payload = JSON.parse(plain);
+    const folders = Array.isArray(payload?.folders) ? payload.folders.filter((item: any) => typeof item === 'string' && item.trim()) : [];
+    for (const folder of folders) {
+      try {
+        createSshFolder(folder);
+      } catch {
+        /* 已存在的文件夹忽略 */
+      }
+    }
+    const hosts = Array.isArray(payload?.hosts) ? payload.hosts : [];
+    let imported = 0;
+    for (const host of hosts) {
+      if (!host || typeof host.host !== 'string' || typeof host.username !== 'string') continue;
+      try {
+        upsertSshHost(host);
+        imported += 1;
+      } catch {
+        /* 跳过无效条目，避免一份备份阻断其他配置 */
+      }
+    }
+    return { hosts: imported, folders: folders.length };
+  } catch (error: any) {
+    if (error?.message?.includes('Unsupported state') || error?.code === 'ERR_OSSL_BAD_DECRYPT') throw new Error('备份密码不正确或文件已损坏。');
+    throw new Error(error?.message ?? String(error));
+  }
+}
+
+export function importOpenSshConfig(): { imported: number; skipped: number; path: string } {
+  const file = join(homedir(), '.ssh', 'config');
+  let raw: string;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch {
+    throw new Error('未找到本机 OpenSSH 配置文件 ~/.ssh/config。');
+  }
+  const blocks: Array<{ alias: string; options: Record<string, string> }> = [];
+  let current: { aliases: string[]; options: Record<string, string> } | null = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = /^(\S+)\s+(.+)$/.exec(trimmed);
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim().replace(/^"(.*)"$/, '$1');
+    if (key === 'host') {
+      if (current) blocks.push({ alias: current.aliases[0], options: current.options });
+      current = { aliases: value.split(/\s+/), options: {} };
+    } else if (current) {
+      current.options[key] = value;
+    }
+  }
+  if (current) blocks.push({ alias: current.aliases[0], options: current.options });
+  const existing = loadStore();
+  let imported = 0;
+  let skipped = 0;
+  for (const block of blocks) {
+    if (!block || !block.alias || /[*?!]/.test(block.alias)) {
+      skipped += 1;
+      continue;
+    }
+    const alias = block.alias;
+    const host = block.options.hostname || alias;
+    const port = Number(block.options.port) || 22;
+    const username = block.options.user || 'root';
+    const identity = block.options.identityfile;
+    const useAgent = block.options.forwardagent === 'yes';
+    if (!host || !username || !Number.isInteger(port) || port < 1 || port > 65535) {
+      skipped += 1;
+      continue;
+    }
+    if (existing.some((item) => (
+      item.name === alias
+      || (item.host === host && item.port === port && item.username === username)
+    ))) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      const saved = upsertSshHost({
+        name: alias,
+        host,
+        port,
+        username,
+        auth: identity ? 'key' : 'password',
+        ...(identity ? { keyPath: expandHome(identity) } : {}),
+        group: 'OpenSSH',
+        notes: block.options.proxyjump ? `OpenSSH ProxyJump: ${block.options.proxyjump}` : undefined,
+        useAgent,
+      });
+      existing.push(saved);
+      imported += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { imported, skipped, path: file };
 }
 
 // ---------------------------------------------------------------- 文件夹分类
@@ -281,11 +454,14 @@ export function upsertSshHost(input: any): SshHost {
   const notes = typeof input?.notes === 'string' ? input.notes.trim().slice(0, 2000) : '';
   const lastConnectedAt = typeof input?.lastConnectedAt === 'string' ? input.lastConnectedAt.trim() : '';
   const keyPath = typeof input?.keyPath === 'string' ? input.keyPath.trim() : '';
+  const jumpHostId = typeof input?.jumpHostId === 'string' ? input.jumpHostId.trim() : '';
+  const useAgent = input?.useAgent === true;
+  if (jumpHostId && input?.id && jumpHostId === String(input.id)) throw new Error('不能把当前主机设置为自己的跳板机。');
   if (!name) throw new Error('请填写主机名称。');
   if (!host) throw new Error('请填写主机地址（IP 或域名）。');
   if (!username) throw new Error('请填写登录用户名。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须是 1-65535 的整数。');
-  if (auth === 'key' && !keyPath) throw new Error('私钥认证需要填写本机私钥文件路径。');
+  if (auth === 'key' && !keyPath && !useAgent) throw new Error('私钥认证需要填写本机私钥文件路径。');
   const hasSavePasswordField = Object.prototype.hasOwnProperty.call(input ?? {}, 'savePassword');
   const savePassword = input?.savePassword === true;
   const rawSecret = auth === 'key' ? input?.passphrase : input?.password;
@@ -295,7 +471,7 @@ export function upsertSshHost(input: any): SshHost {
   if (savePassword && secretValue && !canStoreSecrets()) {
     throw new Error('当前运行环境不支持安全保存凭据（仅桌面版可用）。');
   }
-  if (savePassword && auth === 'password' && !secretValue && !(previous && hasHostSecret(previous.id, 'password'))) {
+  if (!useAgent && savePassword && auth === 'password' && !secretValue && !(previous && hasHostSecret(previous.id, 'password'))) {
     throw new Error('已勾选保存密码，但未填写密码。');
   }
 
@@ -318,6 +494,8 @@ export function upsertSshHost(input: any): SshHost {
     existing.notes = notes || undefined;
     if (lastConnectedAt) existing.lastConnectedAt = lastConnectedAt;
     existing.keyPath = auth === 'key' ? keyPath : undefined;
+    existing.jumpHostId = jumpHostId || undefined;
+    existing.useAgent = useAgent || undefined;
     existing.updatedAt = now;
     // 地址/端口变了，旧主机指纹不再适用
     if (existing.host !== host || existing.port !== port) existing.fingerprint = undefined;
@@ -341,6 +519,8 @@ export function upsertSshHost(input: any): SshHost {
     notes: notes || undefined,
     lastConnectedAt: lastConnectedAt || undefined,
     keyPath: auth === 'key' ? keyPath : undefined,
+    jumpHostId: jumpHostId || undefined,
+    useAgent: useAgent || undefined,
     updatedAt: now,
   };
   hosts.push(created);
@@ -379,6 +559,33 @@ export function forgetSshFingerprint(id: string): boolean {
   return true;
 }
 
+export async function testSshHostConnection(hostId: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  usedJumpHost: boolean;
+}> {
+  const host = getSshHost(hostId);
+  if (!host) return { ok: false, latencyMs: 0, message: 'SSH 主机不存在。', usedJumpHost: false };
+  const started = Date.now();
+  try {
+    await acquireSharedSshClient(hostId);
+    return {
+      ok: true,
+      latencyMs: Date.now() - started,
+      message: 'SSH 连接成功。',
+      usedJumpHost: Boolean(host.jumpHostId),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      message: err?.message ?? String(err),
+      usedJumpHost: Boolean(host.jumpHostId),
+    };
+  }
+}
+
 function expandHome(input: string): string {
   if (input.startsWith('~')) return join(homedir(), input.slice(1).replace(/^[\\/]/, ''));
   return input;
@@ -405,6 +612,16 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
   let conn: InstanceType<typeof SshClient> | null = null;
   let stream: any = null;
   let sftp: SFTPWrapper | null = null;
+  let connectionClosed = false;
+  let jumpClose: (() => void) | null = null;
+  const cleanupJump = () => {
+    try {
+      jumpClose?.();
+    } catch {
+      /* ignore */
+    }
+    jumpClose = null;
+  };
   const activeTransfers = new Map<string, { cancelled: boolean }>();
   let mismatch = false;
   let pendingFingerprint = '';
@@ -418,9 +635,24 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
   const start = (message: any) => {
     started = true;
     clearTimeout(authTimer);
-    const config: any = { host: host.host, port: host.port, username: host.username, readyTimeout: 20_000 };
+    const config: any = {
+      host: host.host,
+      port: host.port,
+      username: host.username,
+      readyTimeout: 20_000,
+      keepaliveInterval: 15_000,
+      keepaliveCountMax: 3,
+    };
     const useSaved = message?.useSaved === true;
-    if (host.auth === 'key') {
+    if (host.useAgent) {
+      const agent = sshAgentPath();
+      if (!agent) {
+        send({ type: 'error', message: '未找到系统 SSH Agent，请启动 ssh-agent 或取消使用 Agent。' });
+        ws.close();
+        return;
+      }
+      config.agent = agent;
+    } else if (host.auth === 'key') {
       try {
         const file = expandHome(host.keyPath || '');
         if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
@@ -465,7 +697,8 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
       return true;
     };
 
-    conn = new SshClient();
+    const connectTarget = () => {
+      conn = new SshClient();
     conn.on('ready', () => {
       if (pendingFingerprint && host.fingerprint !== pendingFingerprint) {
         try {
@@ -497,7 +730,7 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
         send({ type: 'connected' });
         s.on('data', (chunk: Buffer) => send({ type: 'data', data: chunk.toString('utf8') }));
         s.on('close', () => {
-          send({ type: 'exit' });
+          send({ type: 'exit', clean: !connectionClosed });
           if (ws.readyState === ws.OPEN) ws.close();
         });
         s.on('error', (err: Error) => {
@@ -514,9 +747,29 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
       if (ws.readyState === ws.OPEN) ws.close();
     });
     conn.on('close', () => {
+      connectionClosed = true;
+      cleanupJump();
       if (ws.readyState === ws.OPEN) ws.close();
     });
     conn.connect(config);
+    };
+    const jumpHostId = host.jumpHostId;
+    if (jumpHostId) {
+      void (async () => {
+        try {
+          const jump = await openJumpChain(jumpHostId);
+          jumpClose = jump.close;
+          config.sock = await forwardSshStream(jump.client, host.host, host.port);
+          connectTarget();
+        } catch (err: any) {
+          cleanupJump();
+          send({ type: 'error', message: err?.message ?? String(err) });
+          if (ws.readyState === ws.OPEN) ws.close();
+        }
+      })();
+    } else {
+      connectTarget();
+    }
   };
 
   const handleSftp = (message: any) => {
@@ -943,6 +1196,7 @@ export function handleSshWebSocket(ws: WebSocket, hostId: string): void {
     } catch {
       /* ignore */
     }
+    cleanupJump();
   });
 }
 
@@ -957,6 +1211,7 @@ type SharedSshClient = InstanceType<typeof SshClient>;
 interface SharedSshClientEntry {
   client: SharedSshClient;
   lastUsed: number;
+  jumpClose?: () => void;
 }
 
 const sharedSshClients = new Map<string, SharedSshClientEntry>();
@@ -968,8 +1223,14 @@ function buildSharedSshConfig(host: SshHost): { config: any; mismatch: () => boo
     port: host.port,
     username: host.username,
     readyTimeout: 15_000,
+    keepaliveInterval: 15_000,
+    keepaliveCountMax: 3,
   };
-  if (host.auth === 'key') {
+  if (host.useAgent) {
+    const agent = sshAgentPath();
+    if (!agent) throw new Error('未找到系统 SSH Agent，请启动 ssh-agent 或取消使用 Agent。');
+    config.agent = agent;
+  } else if (host.auth === 'key') {
     const file = expandHome(host.keyPath || '');
     if (!file || !existsSync(file)) throw new Error(`私钥文件不存在：${host.keyPath || '(空)'}`);
     config.privateKey = readFileSync(file);
@@ -992,51 +1253,13 @@ function buildSharedSshConfig(host: SshHost): { config: any; mismatch: () => boo
   return { config, mismatch: () => mismatch };
 }
 
-/** SSH 主机配置发生变化时，关闭并清除 KVM 共用的 SSH 连接。 */
-export function invalidateSshHostPool(hostId: string): void {
-  const entry = sharedSshClients.get(hostId);
-  if (entry) {
-    sharedSshClients.delete(hostId);
-    try {
-      entry.client.end();
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
-function acquireSharedSshClient(hostId: string): Promise<SharedSshClient> {
-  const cached = sharedSshClients.get(hostId);
-  if (cached?.client) {
-    cached.lastUsed = Date.now();
-    return Promise.resolve(cached.client);
-  }
-  const pending = pendingSshClients.get(hostId);
-  if (pending) return pending;
-
-  let config: any;
-  let mismatch: () => boolean;
-  try {
-    const host = getSshHost(hostId);
-    if (!host) throw new Error(`SSH 主机不存在：${hostId}`);
-    const built = buildSharedSshConfig(host);
-    config = built.config;
-    mismatch = built.mismatch;
-  } catch (err: any) {
-    return Promise.reject(new Error(err?.message ?? String(err)));
-  }
-
-  const promise = new Promise<SharedSshClient>((resolve, reject) => {
+function connectSshClient(config: any, mismatch: () => boolean): Promise<SharedSshClient> {
+  return new Promise((resolve, reject) => {
     const conn = new SshClient();
     let settled = false;
-    const removeCurrent = () => {
-      const current = sharedSshClients.get(hostId);
-      if (current?.client === conn) sharedSshClients.delete(hostId);
-    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      removeCurrent();
       try {
         conn.end();
       } catch {
@@ -1048,33 +1271,127 @@ function acquireSharedSshClient(hostId: string): Promise<SharedSshClient> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      sharedSshClients.set(hostId, { client: conn, lastUsed: Date.now() });
       resolve(conn);
     });
     conn.on('error', (err: Error) => {
-      removeCurrent();
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(
-          new Error(
-            mismatch()
-              ? '主机密钥指纹与上次记录不一致，已拒绝连接。请在 SSH 主机设置里清除指纹后重连。'
-              : err?.message ?? String(err),
-          ),
-        );
-      }
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(mismatch()
+        ? '主机密钥指纹与上次记录不一致，已拒绝连接。请在 SSH 主机设置里清除指纹后重连。'
+        : err?.message ?? String(err)));
     });
     conn.on('close', () => {
-      removeCurrent();
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error('SSH 连接提前关闭。'));
-      }
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('SSH 连接提前关闭。'));
     });
     conn.connect(config);
   });
+}
+
+function forwardSshStream(client: SharedSshClient, host: string, port: number): Promise<any> {
+  return new Promise((resolve, reject) => {
+    client.forwardOut('127.0.0.1', 0, host, port, (err, stream) => {
+      if (err) reject(new Error(`打开跳板机转发失败：${err.message}`));
+      else resolve(stream);
+    });
+  });
+}
+
+async function openJumpChain(hostId: string, visited = new Set<string>()): Promise<{ client: SharedSshClient; close: () => void }> {
+  const jump = getSshHost(hostId);
+  if (!jump) throw new Error('跳板机不存在。');
+  if (visited.has(jump.id)) throw new Error('跳板机配置存在循环引用。');
+  const nextVisited = new Set(visited);
+  nextVisited.add(jump.id);
+  const built = buildSharedSshConfig(jump);
+  let parent: { client: SharedSshClient; close: () => void } | null = null;
+  try {
+    if (jump.jumpHostId) {
+      parent = await openJumpChain(jump.jumpHostId, nextVisited);
+      built.config.sock = await forwardSshStream(parent.client, jump.host, jump.port);
+    }
+    const client = await connectSshClient(built.config, built.mismatch);
+    return {
+      client,
+      close: () => {
+        try {
+          client.end();
+        } catch {
+          /* ignore */
+        }
+        parent?.close();
+      },
+    };
+  } catch (err) {
+    parent?.close();
+    throw err;
+  }
+}
+
+/** SSH 主机配置发生变化时，关闭并清除 KVM 共用的 SSH 连接。 */
+export function invalidateSshHostPool(hostId: string): void {
+  const entry = sharedSshClients.get(hostId);
+  if (entry) {
+    sharedSshClients.delete(hostId);
+    try {
+      entry.client.end();
+    } catch {
+      /* ignore */
+    }
+    try {
+      entry.jumpClose?.();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function acquireSharedSshClient(hostId: string): Promise<SharedSshClient> {
+  const cached = sharedSshClients.get(hostId);
+  if (cached?.client) {
+    cached.lastUsed = Date.now();
+    return Promise.resolve(cached.client);
+  }
+  const pending = pendingSshClients.get(hostId);
+  if (pending) return pending;
+
+  const host = getSshHost(hostId);
+  if (!host) return Promise.reject(new Error(`SSH 主机不存在：${hostId}`));
+  const promise = (async () => {
+    let jump: { client: SharedSshClient; close: () => void } | null = null;
+    try {
+      const built = buildSharedSshConfig(host);
+      if (host.jumpHostId) {
+        jump = await openJumpChain(host.jumpHostId);
+        built.config.sock = await forwardSshStream(jump.client, host.host, host.port);
+      }
+      const conn = await connectSshClient(built.config, built.mismatch);
+      const removeCurrent = () => {
+        const current = sharedSshClients.get(hostId);
+        if (current?.client !== conn) return;
+        sharedSshClients.delete(hostId);
+        try {
+          current.jumpClose?.();
+        } catch {
+          /* ignore */
+        }
+      };
+      conn.on('close', removeCurrent);
+      conn.on('error', removeCurrent);
+      sharedSshClients.set(hostId, { client: conn, lastUsed: Date.now(), jumpClose: jump?.close });
+      return conn;
+    } catch (err) {
+      try {
+        jump?.close();
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  })();
   pendingSshClients.set(hostId, promise);
   const cleanup = () => {
     if (pendingSshClients.get(hostId) === promise) pendingSshClients.delete(hostId);

@@ -116,6 +116,8 @@ export interface SshHost {
     notes?: string;
     lastConnectedAt?: string;
   keyPath?: string;
+  jumpHostId?: string;
+  useAgent?: boolean;
   fingerprint?: string;
   hasSavedSecret?: boolean;
   updatedAt?: string;
@@ -185,6 +187,7 @@ export interface UpdateInfo {
   releaseName: string;
   releaseUrl: string;
   downloadUrl: string;
+  sha256?: string;
   notes: string;
   publishedAt: string;
 }
@@ -209,6 +212,44 @@ export interface AiConfig {
   model: string;
   hasApiKey: boolean;
   secureStorage: boolean;
+  providers?: AiProviderConfig[];
+  activeProviderId?: string;
+  activeModelId?: string;
+}
+
+export interface AiModelConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  models: AiModelConfig[];
+}
+
+export interface AiProviderInput {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  models: AiModelConfig[];
+}
+
+export interface AiConfigPayload {
+  providers?: AiProviderInput[];
+  activeProviderId?: string;
+  activeModelId?: string;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
 }
 
 export interface AiToolCall {
@@ -325,6 +366,27 @@ export const api = {
   restore: (payload: { content: string; mode: 'apply' | 'skip'; dryRun: boolean }) =>
     request<RestoreResult>('/api/restore', { method: 'POST', body: JSON.stringify(payload) }),
   sshHosts: () => request<{ hosts: SshHost[]; folders?: string[]; secureStorage?: boolean }>('/api/ssh/hosts'),
+  sshTest: (hostId: string) =>
+    request<{ ok: boolean; latencyMs: number; message: string; usedJumpHost: boolean }>(
+      '/api/ssh/test',
+      { method: 'POST', body: JSON.stringify({ hostId }) },
+    ),
+  sshKeys: () => request<{ keys: Array<{ name: string; path: string; type: string }> }>('/api/ssh/keys'),
+  sshExportConfig: (password: string) =>
+    request<{ format: string; version: number; kdf: string; salt: string; iv: string; tag: string; data: string }>(
+      '/api/ssh/config/export',
+      { method: 'POST', body: JSON.stringify({ password }) },
+    ),
+  sshImportConfig: (password: string, envelope: unknown) =>
+    request<{ hosts: number; folders: number }>(
+      '/api/ssh/config/import',
+      { method: 'POST', body: JSON.stringify({ password, envelope }) },
+    ),
+  sshImportOpenSsh: () =>
+    request<{ imported: number; skipped: number; path: string }>(
+      '/api/ssh/config/import-openssh',
+      { method: 'POST', body: '{}' },
+    ),
       touchSshHost: (id: string) =>
         request<{ host: SshHost }>(`/api/ssh/hosts/${encodeURIComponent(id)}/touch`, { method: 'POST', body: '{}' }),
       connectionSecret: (id: string) =>
@@ -362,12 +424,12 @@ export const api = {
   sshDeleteFolder: (name: string) =>
     request<{ folders: string[] }>('/api/ssh/folders/delete', { method: 'POST', body: JSON.stringify({ name }) }),
   aiConfig: () => request<AiConfig>('/api/ai/config'),
-  aiSaveConfig: (payload: { baseUrl: string; model: string; apiKey?: string; clearApiKey?: boolean }) =>
+  aiSaveConfig: (payload: AiConfigPayload) =>
     request<AiConfig>('/api/ai/config', { method: 'POST', body: JSON.stringify(payload) }),
-  aiChat: (payload: { messages: AiChatMessage[]; context: string; auto?: boolean; full?: boolean }) =>
+  aiChat: (payload: { messages: AiChatMessage[]; context: string; auto?: boolean; full?: boolean; providerId?: string; modelId?: string }) =>
     request<{ content: string; tool_calls?: AiToolCall[] }>('/api/ai/chat', { method: 'POST', body: JSON.stringify(payload) }),
   aiChatStream: async (
-    payload: { messages: AiChatMessage[]; context: string; auto?: boolean; full?: boolean },
+    payload: { messages: AiChatMessage[]; context: string; auto?: boolean; full?: boolean; providerId?: string; modelId?: string },
     handlers: { onDelta?: (delta: string) => void; signal?: AbortSignal } = {},
   ): Promise<{ content: string; tool_calls: AiToolCall[] }> => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };

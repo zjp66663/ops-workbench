@@ -26,12 +26,15 @@
 
 - **Kubernetes 管理**：多集群、多命名空间、资源详情、YAML 编辑、日志、终端、指标、备份与还原
 - **多协议连接**：本地终端、SSH、SFTP、SSH 隧道、Telnet、串口、VNC
+- **SSH 可靠性**：自动重连、Keepalive、多级跳板机、系统 SSH Agent、OpenSSH 配置导入、密钥库、本地/远程/SOCKS5 转发、连接诊断
+- **终端效率**：广播输入、终端内容搜索、多行粘贴确认、命令面板、快捷命令
 - **资产管理**：统一连接右键菜单、收藏、最近连接、标签、备注和资产详情抽屉；嵌套资产文件夹与类型图标
 - **快捷命令**：支持 `{{host}}`、`{{username}}`、`{{port}}`、`{{folder}}` 变量模板
 - **自研本地搜索**：应用内置文件索引和查询，不依赖外部搜索程序，支持扩展名、路径、大小和目录筛选
-- **应用更新**：标题栏文字入口自动检查 GitHub Release，显示版本说明、发布页和安装包下载
+- **应用更新**：标题栏文字入口自动检查 GitHub Release；点击“立即更新”自动下载安装包，提示重启后覆盖安装并自动启动新版本
 - **运维效率**：命令面板、工作区标签、底部 Dock、服务器信息侧栏、端口转发管理
-- **设置中心**：外观、启动与刷新、日志、终端、AI 助手、权限诊断和关于分类展示，窗口固定尺寸
+- **设置中心**：外观、启动与刷新、日志、终端、AI 助手、安全、权限诊断和关于分类展示，窗口固定尺寸
+- **安全与备份**：应用锁、SSH 配置加密导入导出、更新安装包 SHA-256 校验
 - **现代化界面**：深色 / 浅色主题、紧凑模式、响应式布局、可持久化的布局与偏好
 - **原生体验**：真正 PTY 本地终端、自定义标题栏、Electron safeStorage 凭据加密、Windows 安装包
 
@@ -46,7 +49,7 @@
 安装包文件名：
 
 ```text
-OpsWorkbench-Setup-1.2.6.exe
+OpsWorkbench-Setup-1.2.7.exe
 ```
 
 说明：
@@ -83,9 +86,9 @@ OpsWorkbench-Setup-1.2.6.exe
 | 连接类型 | 能力 |
 |---|---|
 | **本地终端** | node-pty + Windows ConPTY，支持 PowerShell、Tab 补全、Ctrl+C、全屏交互程序和中文输入输出 |
-| **SSH** | 多主机分组和嵌套文件夹、资产类型图标（自动识别/手动选择）、密码/私钥认证、主机指纹校验、safeStorage 加密保存凭据、多标签、分屏、同步输入、快捷命令 |
+| **SSH** | 多主机分组和嵌套文件夹、资产类型图标（自动识别/手动选择）、密码/私钥/系统 SSH Agent 认证、多级跳板机、主机指纹校验、safeStorage 加密保存凭据、自动重连与心跳、多标签、分屏、同步输入、快捷命令 |
 | **SFTP** | 双栏文件管理界面、多选、拖拽、递归目录上传下载、并行队列、字节级进度、取消传输、目录比对、可调列宽、在线编辑 ≤512KB |
-| **SSH 隧道** | 本地端口转发，自动分配本地端口，仅监听 `127.0.0.1`，密码仅保存在会话内存 |
+| **SSH 隧道** | 本地转发、远程转发、动态 SOCKS5，自动分配本地端口，支持复用已保存 SSH 主机、系统和跳板机认证 |
 | **Telnet** | TCP 连接、基础 Telnet 协商、窗口尺寸 NAWS 协商、xterm 终端 |
 | **串口** | serialport 枚举串口，支持波特率、数据位、停止位、校验位，xterm 终端 |
 | **VNC** | noVNC 嵌入、WebSocket → VNC TCP 代理、缩放手势/画面、VNC 密码按需输入，可选使用系统 safeStorage 加密保存 |
@@ -96,8 +99,11 @@ OpsWorkbench-Setup-1.2.6.exe
 - **服务器信息面板**：SSH 终端左侧可展开的监控条实时展示 CPU、内存、磁盘、上传/下载速率；点击打开服务器概览，查看 CPU 核心、内存/Swap、磁盘、网络、系统与运行时间
 - **底部 Dock**：终端与端口转发共享底部 Dock，可拖动高度、最大化和持久化状态
 - **终端外观**：默认经典黑底白字，本地、SSH、容器终端可独立选择配色方案、字体、字号、行高、字符间距、光标样式与闪烁、回滚行数；支持关键词、IP、URL、MAC、数值和 Shell 脚本语法高亮
-- **AI 排障助手**：支持 OpenAI 兼容 Chat Completions 接口，可通过当前 SSH 会话执行命令并分析输出
-- **AI 配置**：统一位于「设置 → AI 助手」，支持 API 地址、模型、API Key 和清除密钥，配置保存后 AI 面板即时同步
+- **AI 排障助手**：支持 OpenAI 兼容 Chat Completions 接口，可配置多个供应商和模型，并通过当前 SSH 会话执行命令和分析输出
+- **AI 配置**：统一位于「设置 → AI 助手」，支持多个 API 地址、多个模型、启用/停用模型和选择当前模型；配置保存后 AI 面板即时同步
+- **SSH 诊断与恢复**：断线自动重连、连接测试、主机指纹、跳板机链路状态和可复用会话
+- **广播输入**：选择多个 SSH 会话同步输入命令，支持 `Alt + 鼠标中键` 快速切换目标
+- **终端搜索与安全粘贴**：搜索当前终端缓冲区，多行或长文本粘贴前确认预览
 - **权限诊断**：检查当前 kubeconfig 对命名空间、节点、Pod、CRD 的访问能力
 - **主题与密度**：明亮 / 暖纸 / 石墨金 / 深海蓝 / 松林绿 / 跟随系统；紧凑模式和普通模式
 
@@ -191,7 +197,7 @@ pnpm build:installer
 产物：
 
 ```text
-dist-installer/OpsWorkbench-Setup-1.2.6.exe
+dist-installer/OpsWorkbench-Setup-1.2.7.exe
 ```
 
 ---
@@ -209,7 +215,7 @@ dist-installer/OpsWorkbench-Setup-1.2.6.exe
 
 ### 新建连接
 
-在「连接」模式的左侧栏点击「新建连接」，或点击 SSH 标签栏的「＋ 新会话」，可以选择：
+在「连接」模式的左侧栏使用新建连接图标，或点击 SSH 标签栏的「＋ 新会话」，可以选择：
 
 ```text
 本地终端 / SSH / SSH 隧道 / Telnet / 串口 / VNC
@@ -241,6 +247,8 @@ SSH 会话连接成功后，终端左侧会显示服务器信息面板：
 布局设计说明见 [docs/layout-architecture.md](docs/layout-architecture.md)。
 
 终端语法高亮的 token 分类和限制说明见 [docs/terminal-highlighting.md](docs/terminal-highlighting.md)。
+
+前端壳层、弹窗和功能模块的分层约定见 [docs/frontend-architecture.md](docs/frontend-architecture.md)。
 
 ```mermaid
 flowchart LR
@@ -283,7 +291,7 @@ flowchart LR
 - `web/src/App.tsx`：组合根，负责组装状态、注册命令和渲染工作区
 - `server/src/`：HTTP/WebSocket 服务、Kubernetes/SSH/SFTP/Telnet/串口/VNC 后端能力
 
-更详细的前端架构约定见 [`web/src/ARCHITECTURE.md`](web/src/ARCHITECTURE.md)。
+更详细的前端架构约定见 [docs/frontend-architecture.md](docs/frontend-architecture.md)。
 
 ---
 
@@ -337,6 +345,9 @@ flowchart LR
 - Kubernetes 访问权限等同于当前 kubeconfig 用户；容器终端与 YAML 编辑需要对应写权限
 - Secret 默认打码展示
 - SSH 密码/私钥口令在桌面版通过 Electron `safeStorage`（Windows DPAPI）加密保存
+- SSH 配置备份使用用户密码进行 scrypt + AES-256-GCM 加密，默认不包含密码、私钥内容和口令
+- 应用锁使用本地 PBKDF2 派生密码哈希，用于离开电脑时快速锁定工作台
+- 应用更新会校验 GitHub Release 提供的安装包 SHA-256 摘要，校验不一致会取消安装
 - 页面粘贴的 kubeconfig 只保存在进程内存；路径导入只保存路径和显示名
 - Telnet 为明文协议，建议仅在内网设备场景使用
 - 串口与 VNC 需要相应硬件/网络目标；VNC 密码默认只在当前会话内存中使用，文件夹连接可勾选“保存密码”，通过 Electron safeStorage 加密保存，不写入 localStorage
@@ -357,7 +368,7 @@ server/src/                   HTTP/WS 服务与后端能力
   telnet.ts                   Telnet
   serial.ts                   串口
   vnc.ts                      VNC WebSocket → TCP 代理
-  sshtunnel.ts                SSH 本地端口转发
+  sshtunnel.ts                SSH 本地 / 远程 / SOCKS5 转发
   server.ts                   HTTP 路由与 WebSocket 升级
 web/src/
   core/                       命令注册表、持久化
@@ -386,13 +397,13 @@ pnpm test
 pnpm web:build
 ```
 
-当前仓库包含 18 个自动化测试，覆盖 mock 集群 HTTP API、SSH 连接与部分后端逻辑。
+当前仓库包含 24 个自动化测试，覆盖 mock 集群 HTTP API、SSH 连接、本地搜索与部分后端逻辑。
 
 ---
 
 ## 已知限制
 
-- SSH 隧道当前支持密码认证的单条本地端口转发；密钥认证和多规则并发管理尚未接入
+- SSH 隧道支持本地、远程和动态转发；规则持久化与启动时自动恢复仍在规划中
 - Telnet 是明文协议；串口当前按文本模式收发，十六进制/二进制模式尚未提供
 - VNC 基于 noVNC WebSocket 代理，尚未提供 TLS 代理和复杂认证方式
 - Helm 目前是发布列表只读视图

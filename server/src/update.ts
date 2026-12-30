@@ -12,6 +12,7 @@ export interface UpdateInfo {
   releaseName: string;
   releaseUrl: string;
   downloadUrl: string;
+  sha256?: string;
   notes: string;
   publishedAt: string;
 }
@@ -93,6 +94,9 @@ export async function checkForUpdate(force = false): Promise<UpdateInfo> {
     releaseName: String(release?.name ?? `Ops Workbench v${latestVersion}`),
     releaseUrl: String(release?.html_url ?? 'https://github.com/zjp66663/ops-workbench/releases'),
     downloadUrl: String(exeAsset?.browser_download_url ?? release?.html_url ?? 'https://github.com/zjp66663/ops-workbench/releases'),
+    ...(typeof exeAsset?.digest === 'string' && /^sha256:[a-f0-9]{64}$/i.test(exeAsset.digest)
+      ? { sha256: exeAsset.digest.slice(7).toLowerCase() }
+      : {}),
     notes: String(release?.body ?? ''),
     publishedAt: String(release?.published_at ?? ''),
   };

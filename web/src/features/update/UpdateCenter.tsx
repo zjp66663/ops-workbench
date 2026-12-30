@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type UpdateInfo } from '../../api';
 
+interface DesktopUpdateBridge {
+  startUpdate?: (payload: { url: string; version: string; sha256?: string }) => Promise<{ status: string; path?: string }>;
+  installDownloadedUpdate?: (path: string) => Promise<{ status: string; path?: string }>;
+  onUpdateProgress?: (callback: (progress: { downloaded: number; total: number }) => void) => () => void;
+}
+
 function openExternal(url: string) {
   const desktop = (window as any).desktop as { openExternal?: (target: string) => Promise<boolean> } | undefined;
   if (desktop?.openExternal) {
@@ -15,6 +21,10 @@ export function UpdateCenter() {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState('');
+  const [progress, setProgress] = useState<{ downloaded: number; total: number } | null>(null);
+  const [downloadedPath, setDownloadedPath] = useState('');
   const anchorRef = useRef<HTMLDivElement>(null);
 
   const check = async (force: boolean) => {
@@ -40,6 +50,12 @@ export function UpdateCenter() {
   }, []);
 
   useEffect(() => {
+    const desktop = (window as any).desktop as DesktopUpdateBridge | undefined;
+    if (!desktop?.onUpdateProgress) return;
+    return desktop.onUpdateProgress((value) => setProgress(value));
+  }, []);
+
+  useEffect(() => {
     if (!open) return;
     const dismiss = (event: MouseEvent) => {
       if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) setOpen(false);
@@ -49,6 +65,42 @@ export function UpdateCenter() {
   }, [open]);
 
   const badge = Boolean(info?.hasUpdate);
+  const percent = progress && progress.total > 0
+    ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+    : null;
+
+  const startUpdate = async () => {
+    if (!info) return;
+    const desktop = (window as any).desktop as DesktopUpdateBridge | undefined;
+    if (!desktop?.startUpdate) {
+      openExternal(info.downloadUrl);
+      return;
+    }
+    setUpdating(true);
+    setUpdateError('');
+    setProgress(null);
+    try {
+      const result = await desktop.startUpdate({ url: info.downloadUrl, version: info.latestVersion, sha256: info.sha256 });
+      if (result.path) setDownloadedPath(result.path);
+    } catch (err: any) {
+      setUpdateError(err?.message ?? String(err));
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const installDownloaded = async () => {
+    const desktop = (window as any).desktop as DesktopUpdateBridge | undefined;
+    if (!desktop?.installDownloadedUpdate || !downloadedPath) return;
+    setUpdating(true);
+    setUpdateError('');
+    try {
+      await desktop.installDownloadedUpdate(downloadedPath);
+    } catch (err: any) {
+      setUpdateError(err?.message ?? String(err));
+      setUpdating(false);
+    }
+  };
 
   return (
     <div className="update-center" ref={anchorRef}>
@@ -76,6 +128,13 @@ export function UpdateCenter() {
           </div>
           <div className="update-body">
             {error && <div className="banner error-text">{error}</div>}
+            {updateError && <div className="banner error-text">{updateError}</div>}
+            {updating && (
+              <div className="update-progress">
+                <span>正在下载更新…{percent !== null ? ` ${percent}%` : ''}</span>
+                {percent !== null && <div className="update-progress-track"><i style={{ width: `${percent}%` }} /></div>}
+              </div>
+            )}
             {!info && !error && <div className="update-loading">正在检查更新…</div>}
             {info && (
               <>
@@ -106,7 +165,13 @@ export function UpdateCenter() {
           </div>
           <div className="update-foot">
             <button className="btn" disabled={!info} onClick={() => info && openExternal(info.releaseUrl)}>打开发布页面</button>
-            {badge && <button className="btn primary" disabled={!info} onClick={() => info && openExternal(info.downloadUrl)}>下载安装包</button>}
+            {downloadedPath && !updating ? (
+              <button className="btn primary" onClick={() => void installDownloaded()}>重启并安装</button>
+            ) : badge ? (
+              <button className="btn primary" disabled={!info || updating} onClick={() => void startUpdate()}>
+                {updating ? '更新中…' : '立即更新'}
+              </button>
+            ) : null}
           </div>
         </div>
       )}

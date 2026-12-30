@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type SshHost } from './api';
 import { ASSET_ICON_OPTIONS, AssetIcon, type AssetIconKind } from './assetIcons';
+import { ConnectionPropertyDialog } from './components/ConnectionPropertyDialog';
 
 interface Props {
   host?: SshHost;
+  hosts?: SshHost[];
   initialGroup?: string;
   secureStorage?: boolean;
   folders?: string[];
@@ -13,7 +15,8 @@ interface Props {
   onError: (message: string) => void;
 }
 
-export function SshHostDialog({ host, initialGroup, secureStorage = false, folders = [], onClose, onSaved, onChanged, onError }: Props) {
+export function SshHostDialog({ host, hosts = [], initialGroup, secureStorage = false, folders = [], onClose, onSaved, onChanged, onError }: Props) {
+  const [activeSection, setActiveSection] = useState('basic');
   const [name, setName] = useState(host?.name ?? '');
   const [address, setAddress] = useState(host?.host ?? '');
   const [port, setPort] = useState(String(host?.port ?? 22));
@@ -25,13 +28,43 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
   const [tags, setTags] = useState((host?.tags ?? []).join(', '));
   const [notes, setNotes] = useState(host?.notes ?? '');
   const [keyPath, setKeyPath] = useState(host?.keyPath ?? '');
+  const [keyFiles, setKeyFiles] = useState<Array<{ name: string; path: string; type: string }>>([]);
+  const [loadingKeys, setLoadingKeys] = useState(false);
+  const [jumpHostId, setJumpHostId] = useState(host?.jumpHostId ?? '');
+  const [useAgent, setUseAgent] = useState(Boolean(host?.useAgent));
   const [fingerprint, setFingerprint] = useState(host?.fingerprint ?? '');
   const [hasSavedSecret, setHasSavedSecret] = useState(Boolean(host?.hasSavedSecret));
   const [saveSecret, setSaveSecret] = useState(Boolean(host?.hasSavedSecret ?? true));
   const [secret, setSecret] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; latencyMs: number; message: string; usedJumpHost: boolean } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let active = true;
+    setLoadingKeys(true);
+    api.sshKeys()
+      .then((result) => {
+        if (active) setKeyFiles(result.keys ?? []);
+      })
+      .catch(() => {
+        /* 密钥库不可用时仍允许手动输入路径 */
+      })
+      .finally(() => {
+        if (active) setLoadingKeys(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const categories = [
+    { id: 'basic', label: '基本' },
+    { id: 'auth', label: '认证' },
+    { id: 'advanced', label: '高级' },
+  ];
 
   const save = async () => {
     const nextErrors: Record<string, string> = {};
@@ -40,9 +73,11 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
     const portNumber = Number(port);
     if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) nextErrors.port = '端口必须是 1-65535 的整数';
     if (!username.trim()) nextErrors.username = '请填写登录用户名';
-    if (auth === 'key' && !keyPath.trim()) nextErrors.keyPath = '请填写私钥文件路径';
+    if (auth === 'key' && !keyPath.trim() && !useAgent) nextErrors.keyPath = '请填写私钥文件路径，或启用系统 SSH Agent';
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
+      if (nextErrors.name || nextErrors.host || nextErrors.port || nextErrors.username) setActiveSection('basic');
+      else if (nextErrors.keyPath) setActiveSection('auth');
       setError('');
       return;
     }
@@ -62,6 +97,8 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
         tags: tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
         notes: notes.trim(),
         keyPath: auth === 'key' ? keyPath.trim() : undefined,
+        jumpHostId: jumpHostId || undefined,
+        useAgent,
         savePassword: secureStorage ? saveSecret : false,
         ...(secureStorage && saveSecret ? (auth === 'key' ? { passphrase: secret } : { password: secret }) : {}),
       });
@@ -85,19 +122,58 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
     }
   };
 
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal ssh-host-modal" role="dialog" aria-label="SSH 主机">
-        <header>
-          <h2>{host ? '编辑 SSH 主机' : '添加 SSH 主机'}</h2>
-          <button className="btn ghost" onClick={onClose} aria-label="关闭" title="关闭">✕</button>
-        </header>
+  const pickKeyFile = async () => {
+    const desktop = (window as any).desktop as { pickFile?: (options: { title?: string }) => Promise<string> } | undefined;
+    if (!desktop?.pickFile) {
+      setError('当前环境不支持文件选择，请手动输入私钥路径。');
+      return;
+    }
+    try {
+      const selected = await desktop.pickFile({ title: '选择 SSH 私钥文件' });
+      if (selected) setKeyPath(selected);
+    } catch (err: any) {
+      setError(err?.message ?? String(err));
+    }
+  };
 
+  const testConnection = async () => {
+    if (!host) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult(await api.sshTest(host.id));
+    } catch (err: any) {
+      setTestResult({ ok: false, latencyMs: 0, message: err?.message ?? String(err), usedJumpHost: false });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const footer = (
+    <>
+      <span className="muted">未勾选保存时，密码和私钥口令不会写入磁盘</span>
+      <div className="spacer" />
+      <button className="btn" onClick={onClose}>取消</button>
+      <button className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button>
+    </>
+  );
+
+  return (
+    <ConnectionPropertyDialog
+      title={host ? '编辑 SSH 主机' : '添加 SSH 主机'}
+      ariaLabel="SSH 主机"
+      categories={categories}
+      active={activeSection}
+      onActive={setActiveSection}
+      onClose={onClose}
+      footer={footer}
+    >
+      {error && <div className="banner error-text">{error}</div>}
+      {activeSection === 'basic' && (
         <div className="form-grid">
-          <div className="form-section-title form-wide">基本信息</div>
           <label className={`form-field ${fieldErrors.name ? 'invalid' : ''}`}>
             <span className="connect-label">名称</span>
-            <input className="field" placeholder="例如 生产宿主机 / mgmtnode-196" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            <input className="field" placeholder="例如 生产宿主机 / mgmtnode" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
             {fieldErrors.name && <span className="field-error">{fieldErrors.name}</span>}
           </label>
           <label className={`form-field ${fieldErrors.host ? 'invalid' : ''}`}>
@@ -130,7 +206,20 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
               ))}
             </datalist>
           </label>
-          <div className="form-section-title form-wide">资产信息</div>
+          <label className="form-field form-wide">
+            <span className="connect-label">跳板机（可选）</span>
+            <select className="field" value={jumpHostId} onChange={(e) => setJumpHostId(e.target.value)}>
+              <option value="">不使用跳板机</option>
+              {hosts
+                .filter((item) => item.id !== host?.id)
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} · {item.username}@{item.host}:{item.port}
+                  </option>
+                ))}
+            </select>
+            <span className="setting-hint">目标主机通过所选 SSH 主机建立连接，跳板机需要已保存登录凭据。</span>
+          </label>
           <div className="form-field form-wide">
             <span className="connect-label">资产图标</span>
             <div className="asset-icon-picker">
@@ -163,71 +252,117 @@ export function SshHostDialog({ host, initialGroup, secureStorage = false, folde
             <span className="connect-label">备注</span>
             <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="负责人、用途、注意事项…" />
           </label>
-          <div className="form-section-title form-wide">认证与凭据</div>
-          <label className="form-field">
-            <span className="connect-label">认证方式</span>
-            <select className="field" value={auth} onChange={(e) => setAuth(e.target.value as 'password' | 'key')}>
-              <option value="password">密码（连接时输入，不保存）</option>
-              <option value="key">私钥文件（本机路径）</option>
-            </select>
-          </label>
-          {auth === 'key' && (
-            <label className={`form-field form-wide ${fieldErrors.keyPath ? 'invalid' : ''}`}>
-              <span className="connect-label">私钥路径（运行本应用的机器上的路径，支持 ~）</span>
-              <input className="field" placeholder="例如 ~/.ssh/id_ed25519 或 C:\Users\you\.ssh\id_rsa" value={keyPath} onChange={(e) => setKeyPath(e.target.value)} />
-              {fieldErrors.keyPath && <span className="field-error">{fieldErrors.keyPath}</span>}
+        </div>
+      )}
+      {activeSection === 'auth' && (
+        <>
+          <div className="form-grid">
+            <label className="form-field">
+              <span className="connect-label">认证方式</span>
+              <select className="field" value={auth} onChange={(e) => setAuth(e.target.value as 'password' | 'key')}>
+                <option value="password">密码（连接时输入，不保存）</option>
+                <option value="key">私钥文件（本机路径）</option>
+              </select>
             </label>
+            <label className="form-field form-wide">
+              <span className="connect-label">认证代理</span>
+              <span className="ssh-save-check">
+                <input type="checkbox" checked={useAgent} onChange={(e) => setUseAgent(e.target.checked)} />
+                使用系统 SSH Agent（优先于密码和私钥文件）
+              </span>
+              <span className="setting-hint">桌面版会尝试使用 OpenSSH Agent / Pageant；无法连接 Agent 时会提示认证失败。</span>
+            </label>
+            {auth === 'key' && (
+              <>
+              <label className="form-field form-wide">
+                <span className="connect-label">从本机密钥库选择</span>
+                <select
+                  className="field"
+                  value=""
+                  disabled={loadingKeys}
+                  onChange={(event) => {
+                    if (event.target.value) setKeyPath(event.target.value);
+                  }}
+                >
+                  <option value="">{loadingKeys ? '正在读取 ~/.ssh…' : '选择 ~/.ssh 中的私钥文件'}</option>
+                  {keyFiles.map((key) => (
+                    <option key={key.path} value={key.path}>{key.name} · {key.type}</option>
+                  ))}
+                </select>
+              </label>
+              <label className={`form-field form-wide ${fieldErrors.keyPath ? 'invalid' : ''}`}>
+                <span className="connect-label">私钥路径（运行本应用的机器上的路径，支持 ~）</span>
+                <div className="key-path-row">
+                  <input className="field" placeholder="例如 ~/.ssh/id_ed25519 或 C:\Users\you\.ssh\id_rsa" value={keyPath} onChange={(e) => setKeyPath(e.target.value)} />
+                  <button className="btn tiny" type="button" onClick={() => void pickKeyFile()}>选择文件</button>
+                </div>
+                {fieldErrors.keyPath && <span className="field-error">{fieldErrors.keyPath}</span>}
+              </label>
+              </>
+            )}
+          </div>
+          {secureStorage && (
+            <div className="ssh-secret-row">
+              <div>
+                <div className="setting-label">{auth === 'key' ? '私钥口令（可选）' : '登录密码'}</div>
+                <div className="setting-hint">
+                  {hasSavedSecret
+                    ? '已使用系统加密保存在本机；留空表示不修改，取消勾选会删除已保存的凭据'
+                    : '使用系统加密保存在本机（仅当前用户可解密），连接时自动登录'}
+                </div>
+              </div>
+              <div className="ssh-secret-inputs">
+                <input
+                  className="field"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={hasSavedSecret ? '已保存（留空不修改）' : auth === 'key' ? '私钥无口令可留空' : '输入密码以便保存'}
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                />
+                <label className="ssh-save-check">
+                  <input type="checkbox" checked={saveSecret} onChange={(e) => setSaveSecret(e.target.checked)} />
+                  保存到本机
+                </label>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {activeSection === 'advanced' && (
+        <div className="form-grid">
+          <div className="form-wide ssh-diagnostic-row">
+            <div>
+              <div className="setting-label">连接诊断</div>
+              <div className="setting-hint">
+                {host ? '使用已保存凭据测试当前 SSH 链路、跳板机和认证。' : '保存主机后可以测试连接。'}
+              </div>
+              {testResult && (
+                <div className={`ssh-diagnostic-result ${testResult.ok ? 'ok-text' : 'error-text'}`}>
+                  {testResult.message}{testResult.latencyMs ? ` · ${testResult.latencyMs} ms` : ''}
+                  {testResult.usedJumpHost ? ' · 已经由跳板机转发' : ''}
+                </div>
+              )}
+            </div>
+            <button className="btn tiny" type="button" disabled={!host || testing} onClick={() => void testConnection()}>
+              {testing ? '测试中…' : '测试连接'}
+            </button>
+          </div>
+          {host ? (
+            <div className="ssh-fp-row form-wide">
+              <div>
+                <div className="setting-label">主机密钥指纹</div>
+                <div className="setting-hint">
+                  {fingerprint || '首次成功连接后自动记录，之后连接会校验'}
+                </div>
+              </div>
+              {fingerprint && <button className="btn tiny" onClick={() => void forget()}>清除指纹</button>}
+            </div>
+          ) : (
+            <div className="form-wide setting-hint">保存主机后，首次 SSH 连接成功时会记录主机密钥指纹，后续连接会自动校验。</div>
           )}
         </div>
-
-        {host && (
-          <div className="ssh-fp-row">
-            <div>
-              <div className="setting-label">主机密钥指纹</div>
-              <div className="setting-hint">
-                {fingerprint || '首次成功连接后自动记录，之后连接会校验'}
-              </div>
-            </div>
-            {fingerprint && <button className="btn tiny" onClick={() => void forget()}>清除指纹</button>}
-          </div>
-        )}
-
-        {secureStorage && (
-          <div className="ssh-secret-row">
-            <div>
-              <div className="setting-label">{auth === 'key' ? '私钥口令（可选）' : '登录密码'}</div>
-              <div className="setting-hint">
-                {hasSavedSecret
-                  ? '已使用系统加密保存在本机；留空表示不修改，取消勾选会删除已保存的凭据'
-                  : '使用系统加密保存在本机（仅当前用户可解密），连接时自动登录'}
-              </div>
-            </div>
-            <div className="ssh-secret-inputs">
-              <input
-                className="field"
-                type="password"
-                autoComplete="new-password"
-                placeholder={hasSavedSecret ? '已保存（留空不修改）' : auth === 'key' ? '私钥无口令可留空' : '输入密码以便保存'}
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-              />
-              <label className="ssh-save-check">
-                <input type="checkbox" checked={saveSecret} onChange={(e) => setSaveSecret(e.target.checked)} />
-                保存到本机
-              </label>
-            </div>
-          </div>
-        )}
-
-        {error && <div className="error-text ssh-form-error">{error}</div>}
-
-        <footer className="modal-footer">
-          <span className="muted">未勾选保存时，密码和私钥口令不会写入磁盘</span>
-          <div className="spacer" />
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button>
-        </footer>
-      </div>
-    </div>
+      )}
+    </ConnectionPropertyDialog>
   );
 }

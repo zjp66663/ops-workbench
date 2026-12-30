@@ -6,6 +6,10 @@ if (process.env.ELECTRON_RUN_AS_NODE === '1' && !process.versions.electron) {
 const { app, BrowserWindow, Menu, dialog, shell, nativeImage, ipcMain, screen, safeStorage, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const https = require('node:https');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 
 // 统一产品名后保留旧桌面版的数据目录，避免窗口状态、主题和 SSH 配置丢失。
 try {
@@ -124,6 +128,216 @@ ipcMain.handle('open-external', async (_event, url) => {
   } catch {
     return false;
   }
+});
+
+ipcMain.handle('dialog:pick-file', async (event, options) => {
+  const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  const result = await dialog.showOpenDialog(parent, {
+    title: typeof options?.title === 'string' ? options.title : '选择文件',
+    properties: ['openFile'],
+    filters: [
+      { name: '私钥文件', extensions: ['pem', 'key', 'ppk', 'id_rsa', 'id_ed25519', 'id_ecdsa'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
+  });
+  return result.canceled ? '' : result.filePaths[0] ?? '';
+});
+
+ipcMain.handle('dialog:save-file', async (event, options) => {
+  const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  const result = await dialog.showSaveDialog(parent, {
+    title: typeof options?.title === 'string' ? options.title : '保存文件',
+    defaultPath: typeof options?.defaultPath === 'string' ? options.defaultPath : undefined,
+    filters: [{ name: '所有文件', extensions: ['*'] }],
+  });
+  if (result.canceled || !result.filePath) return '';
+  fs.writeFileSync(result.filePath, String(options?.content ?? ''), 'utf8');
+  return result.filePath;
+});
+
+ipcMain.handle('dialog:read-file', async (event, options) => {
+  const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  const result = await dialog.showOpenDialog(parent, {
+    title: typeof options?.title === 'string' ? options.title : '打开文件',
+    properties: ['openFile'],
+    filters: [{ name: '所有文件', extensions: ['*'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return '';
+  const file = result.filePaths[0];
+  const stat = fs.statSync(file);
+  if (stat.size > 10 * 1024 * 1024) throw new Error('文件超过 10 MB，无法导入。');
+  return fs.readFileSync(file, 'utf8');
+});
+
+const UPDATE_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+const UPDATE_DIALOG_TITLE = '运维工作台更新';
+
+function isAllowedUpdateUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl));
+    return parsed.protocol === 'https:' && UPDATE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function updateTempDir() {
+  return path.join(app.getPath('temp'), 'ops-workbench-updates');
+}
+
+function isDownloadedInstaller(filePath) {
+  if (typeof filePath !== 'string' || !filePath || !/\.exe$/i.test(filePath)) return false;
+  const resolved = path.resolve(filePath);
+  const root = path.resolve(updateTempDir());
+  return resolved.startsWith(`${root}${path.sep}`);
+}
+
+function downloadInstaller(rawUrl, version, sender, expectedSha256 = '') {
+  return new Promise((resolve, reject) => {
+    const dir = updateTempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const safeVersion = String(version || 'update').replace(/[^\w.-]/g, '_');
+    const destination = path.join(dir, `OpsWorkbench-Setup-${safeVersion}.exe`);
+    const part = `${destination}.part`;
+    let lastProgress = 0;
+    let redirects = 0;
+
+    const finish = (err) => {
+      if (err) {
+        try { fs.rmSync(part, { force: true }); } catch { /* ignore */ }
+        reject(err);
+        return;
+      }
+      try {
+        if (expectedSha256) {
+          const actual = createHash('sha256').update(fs.readFileSync(part)).digest('hex');
+          if (actual.toLowerCase() !== String(expectedSha256).toLowerCase()) {
+            fs.rmSync(part, { force: true });
+            reject(new Error('更新安装包校验失败，已取消安装。'));
+            return;
+          }
+        }
+        fs.rmSync(destination, { force: true });
+        fs.renameSync(part, destination);
+        resolve(destination);
+      } catch (renameError) {
+        reject(renameError);
+      }
+    };
+
+    const fetchToFile = (url) => {
+      if (!isAllowedUpdateUrl(url)) {
+        finish(new Error('更新下载地址不受信任。'));
+        return;
+      }
+      const client = url.startsWith('https:') ? https : http;
+      const request = client.get(url, {
+        headers: { 'User-Agent': 'OpsWorkbench-Updater' },
+        timeout: 30_000,
+      }, (response) => {
+        const status = response.statusCode || 0;
+        if (status >= 300 && status < 400 && response.headers.location) {
+          response.resume();
+          redirects += 1;
+          if (redirects > 5) {
+            finish(new Error('更新下载重定向次数过多。'));
+            return;
+          }
+          fetchToFile(new URL(response.headers.location, url).toString());
+          return;
+        }
+        if (status !== 200) {
+          response.resume();
+          finish(new Error(`更新下载失败：HTTP ${status}`));
+          return;
+        }
+        const total = Number(response.headers['content-length']) || 0;
+        let downloaded = 0;
+        const output = fs.createWriteStream(part);
+        response.on('data', (chunk) => {
+          downloaded += chunk.length;
+          const now = Date.now();
+          if (now - lastProgress >= 200 || (total > 0 && downloaded >= total)) {
+            lastProgress = now;
+            if (!sender.isDestroyed()) {
+              sender.send('update:progress', { downloaded, total });
+            }
+          }
+        });
+        response.on('error', finish);
+        output.on('error', finish);
+        output.on('finish', () => finish());
+        response.pipe(output);
+      });
+      request.on('timeout', () => request.destroy(new Error('更新下载超时。')));
+      request.on('error', finish);
+    };
+
+    fetchToFile(rawUrl);
+  });
+}
+
+function launchUpdateInstaller(installerPath) {
+  if (!isDownloadedInstaller(installerPath) || !fs.existsSync(installerPath)) {
+    throw new Error('找不到已下载的更新安装包。');
+  }
+  const dir = updateTempDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const helper = path.join(dir, 'install-update-helper.cjs');
+  const appPath = process.execPath;
+  const helperCode = [
+    "const { spawn } = require('node:child_process');",
+    `setTimeout(() => {`,
+    `  const installer = spawn(${JSON.stringify(installerPath)}, ['/S', '--updated'], { detached: true, stdio: 'ignore' });`,
+    `  installer.on('exit', () => {`,
+    `    setTimeout(() => {`,
+    `      const env = { ...process.env };`,
+    `      delete env.ELECTRON_RUN_AS_NODE;`,
+    `      const app = spawn(${JSON.stringify(appPath)}, [], { detached: true, stdio: 'ignore', env });`,
+    `      app.unref();`,
+    `    }, 1000);`,
+    `  });`,
+    `}, 700);`,
+  ].join('\n');
+  fs.writeFileSync(helper, helperCode, 'utf8');
+  const child = spawn(process.execPath, [helper], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  });
+  child.unref();
+  setTimeout(() => app.quit(), 250);
+}
+
+function confirmAndInstallUpdate(event, installerPath) {
+  const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  const options = {
+    type: 'info',
+    title: UPDATE_DIALOG_TITLE,
+    message: '更新已下载，是否立即重启并安装？',
+    detail: '应用会短暂退出，安装完成后自动重新启动。',
+    buttons: ['立即重启并安装', '稍后'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  };
+  const result = parent ? dialog.showMessageBoxSync(parent, options) : dialog.showMessageBoxSync(options);
+  if (result !== 0) return { status: 'downloaded', path: installerPath };
+  launchUpdateInstaller(installerPath);
+  return { status: 'installing', path: installerPath };
+}
+
+ipcMain.handle('update:start', async (event, payload) => {
+  const url = String(payload?.url ?? '');
+  const version = String(payload?.version ?? '');
+  const sha256 = String(payload?.sha256 ?? '');
+  if (!isAllowedUpdateUrl(url)) throw new Error('更新下载地址不受信任。');
+  const installerPath = await downloadInstaller(url, version, event.sender, sha256);
+  return confirmAndInstallUpdate(event, installerPath);
+});
+
+ipcMain.handle('update:install', async (event, installerPath) => {
+  return confirmAndInstallUpdate(event, String(installerPath ?? ''));
 });
 
 function argValue(args, name) {
