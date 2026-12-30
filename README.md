@@ -6,6 +6,8 @@
 
 在同一个原生桌面应用里完成 K8s 排障、SSH、SFTP、Telnet、串口、VNC 与端口转发。
 
+> 一句话介绍：面向 Windows 的一体化运维桌面工作台，集成 Kubernetes、SSH/SFTP、KVM、VNC、端口转发、本地文件搜索和 AI 排障。
+
 [![Release](https://img.shields.io/github/v/release/zjp66663/ops-workbench?style=flat-square)](https://github.com/zjp66663/ops-workbench/releases/latest)
 [![Release Workflow](https://github.com/zjp66663/ops-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/zjp66663/ops-workbench/actions/workflows/release.yml)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white&style=flat-square)](https://www.electronjs.org/)
